@@ -112,6 +112,7 @@ function systemMetrics() {
     fan_cpu: around(1180, 80),
     fan_gpu: around(1150, 60),
     fan_case: around(840, 40),
+    fan_pump: around(2100, 60),
     net_down: around(600_000, 500_000),
     net_up: around(60_000, 50_000),
   };
@@ -212,6 +213,7 @@ function mockTemplate(template: string): string {
     fan_cpu: String(Math.round(m.fan_cpu)),
     fan_gpu: String(Math.round(m.fan_gpu)),
     fan_case: String(Math.round(m.fan_case)),
+    fan_pump: String(Math.round(m.fan_pump)),
     net_down: ((m.net_down * 8) / 1e6).toFixed(1),
     net_up: ((m.net_up * 8) / 1e6).toFixed(1),
     time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),

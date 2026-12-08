@@ -290,6 +290,7 @@ export default {
     fanCpu: 'CPU fan, RPM',
     fanGpu: 'GPU fan, RPM',
     fanCase: 'Case fan (fastest), RPM',
+    fanPump: 'Liquid cooler pump, RPM',
     netDown: 'Download, Mbit/s',
     netUp: 'Upload, Mbit/s',
     time: 'Time, 24-hour',

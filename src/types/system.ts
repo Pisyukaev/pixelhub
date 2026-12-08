@@ -29,10 +29,11 @@ export interface SystemMetrics {
   /** Dedicated GPU memory, MB */
   vram_used?: number | null;
   vram_total?: number | null;
-  /** RPM: the CPU fan, the GPU's fan, the fastest other fan */
+  /** RPM: the CPU fan, the GPU's fan, the fastest other fan, a liquid cooler's pump */
   fan_cpu?: number | null;
   fan_gpu?: number | null;
   fan_case?: number | null;
+  fan_pump?: number | null;
   /** Bytes per second over all network interfaces */
   net_down?: number | null;
   net_up?: number | null;

@@ -56,13 +56,16 @@ pub struct SystemMetrics {
     pub vram_used: Option<f32>,
     #[serde(default)]
     pub vram_total: Option<f32>,
-    /// Fan speeds, RPM: the CPU fan, the GPU's fan, the fastest other fan.
+    /// Fan speeds, RPM: the CPU fan, the GPU's fan, the fastest other fan, and a
+    /// liquid cooler's pump.
     #[serde(default)]
     pub fan_cpu: Option<f32>,
     #[serde(default)]
     pub fan_gpu: Option<f32>,
     #[serde(default)]
     pub fan_case: Option<f32>,
+    #[serde(default)]
+    pub fan_pump: Option<f32>,
 
     // Measured here, with or without the sidecar.
     /// Network download / upload over all interfaces, bytes per second; None

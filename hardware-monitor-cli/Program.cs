@@ -247,6 +247,7 @@ public class HardwareMonitorService : BackgroundService
             FanCpu = extra.FanCpu,
             FanGpu = extra.FanGpu,
             FanCase = extra.FanCase,
+            FanPump = extra.FanPump,
             // Explains a missing CPU temperature to the UI: the driver (PawnIO) needs a
             // privileged process and must be installed system-wide.
             CpuTemperatureIssue = cpuTemp.HasValue ? null
@@ -332,6 +333,10 @@ public class HardwareMonitorService : BackgroundService
         result.FanCpu = cpuFan?.Value;
         var caseFans = boardFans.Where(s => s != cpuFan && !Name(s).Contains("pump")).ToList();
         if (caseFans.Count > 0) result.FanCase = caseFans.Max(s => s.Value!.Value);
+        // A liquid cooler's pump has its own header (e.g. "Pump Fan #1" on MSI boards),
+        // and CPU_FAN is then often empty.
+        var pumps = boardFans.Where(s => Name(s).Contains("pump")).ToList();
+        if (pumps.Count > 0) result.FanPump = pumps.Max(s => s.Value!.Value);
 
         return result;
     }
@@ -349,7 +354,7 @@ public class HardwareMonitorService : BackgroundService
 
 class ExtraSensors
 {
-    public float? CpuPower, CpuClock, GpuPower, GpuClock, VramUsed, VramTotal, FanCpu, FanGpu, FanCase;
+    public float? CpuPower, CpuClock, GpuPower, GpuClock, VramUsed, VramTotal, FanCpu, FanGpu, FanCase, FanPump;
 }
 
 class DiskUsage
@@ -381,6 +386,7 @@ class SystemMetrics
     [JsonPropertyName("fan_cpu")] public float? FanCpu { get; set; }
     [JsonPropertyName("fan_gpu")] public float? FanGpu { get; set; }
     [JsonPropertyName("fan_case")] public float? FanCase { get; set; }
+    [JsonPropertyName("fan_pump")] public float? FanPump { get; set; }
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -529,6 +529,7 @@ fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Optio
         "fan_cpu" => metrics.and_then(|m| m.fan_cpu).map(whole),
         "fan_gpu" => metrics.and_then(|m| m.fan_gpu).map(whole),
         "fan_case" => metrics.and_then(|m| m.fan_case).map(whole),
+        "fan_pump" => metrics.and_then(|m| m.fan_pump).map(whole),
         "net_down" => metrics.and_then(|m| m.net_down).map(mbit),
         "net_up" => metrics.and_then(|m| m.net_up).map(mbit),
         _ => return None,
@@ -583,6 +584,7 @@ mod tests {
             vram_total: Some(12288.0),
             fan_cpu: Some(1180.0),
             fan_case: Some(840.0),
+            fan_pump: Some(2101.0),
             net_down: Some(12_500_000.0),
             net_up: Some(50_000.0),
             ..metrics()
@@ -591,6 +593,7 @@ mod tests {
         assert_eq!(render_template("{gpu_power}W {gpu_clock}", Some(&m)), "212W 2610");
         assert_eq!(render_template("{vram}% {vram_used}G", Some(&m)), "50% 6.0G");
         assert_eq!(render_template("{fan_cpu} {fan_gpu} {fan_case}", Some(&m)), "1180 -- 840");
+        assert_eq!(render_template("{fan_pump}", Some(&m)), "2101");
         assert_eq!(render_template("{net_down}/{net_up}", Some(&m)), "100.0/0.4");
         // Without a total there is no percentage.
         let no_total = SystemMetrics { vram_total: None, ..m };
