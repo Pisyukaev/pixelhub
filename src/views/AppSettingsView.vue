@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
+import { ref, shallowRef, onMounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
@@ -22,7 +22,9 @@ const closeToTrayLoading = ref(false);
 
 const appVersion = ref('');
 const updateChecking = ref(false);
-const updateAvailable = ref<Update | null>(null);
+// shallowRef: Update keeps its state in private (#) fields, which a reactive proxy can't reach
+// ("Cannot read private member from an object whose class did not declare it").
+const updateAvailable = shallowRef<Update | null>(null);
 const updateDownloading = ref(false);
 const updateDownloaded = ref(0);
 const updateTotal = ref(0);
