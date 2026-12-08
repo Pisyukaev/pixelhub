@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::Duration;
-use sysinfo::{Components, Disks, System};
+use sysinfo::{Components, Disks, Networks, System};
 
 #[cfg(target_os = "windows")]
 use wmi::{COMLibrary, WMIConnection};
@@ -23,7 +23,7 @@ pub struct DiskUsage {
     pub usage_percent: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SystemMetrics {
     pub cpu_usage: f32,
     pub cpu_temperature: Option<f32>,
@@ -36,6 +36,93 @@ pub struct SystemMetrics {
     /// Why `cpu_temperature` is missing: "not_elevated" | "no_driver" | "no_sidecar".
     #[serde(default)]
     pub cpu_temperature_issue: Option<String>,
+
+    // From the sidecar (LibreHardwareMonitor) only; None without it or when the
+    // hardware has no such sensor.
+    /// CPU package power, W.
+    #[serde(default)]
+    pub cpu_power: Option<f32>,
+    /// Average core clock, MHz.
+    #[serde(default)]
+    pub cpu_clock: Option<f32>,
+    /// GPU power, W.
+    #[serde(default)]
+    pub gpu_power: Option<f32>,
+    /// GPU core clock, MHz.
+    #[serde(default)]
+    pub gpu_clock: Option<f32>,
+    /// Dedicated GPU memory, MB.
+    #[serde(default)]
+    pub vram_used: Option<f32>,
+    #[serde(default)]
+    pub vram_total: Option<f32>,
+    /// Fan speeds, RPM: the CPU fan, the GPU's fan, the fastest other fan.
+    #[serde(default)]
+    pub fan_cpu: Option<f32>,
+    #[serde(default)]
+    pub fan_gpu: Option<f32>,
+    #[serde(default)]
+    pub fan_case: Option<f32>,
+
+    // Measured here, with or without the sidecar.
+    /// Network download / upload over all interfaces, bytes per second; None
+    /// until two readings are a second apart.
+    #[serde(default)]
+    pub net_down: Option<f64>,
+    #[serde(default)]
+    pub net_up: Option<f64>,
+}
+
+/// Bytes received and sent per second over all interfaces but loopback, from
+/// the change since the previous reading. Readings closer than a second (several
+/// devices' loops share this) return the last rates instead of a noisy one.
+fn network_rates() -> (Option<f64>, Option<f64>) {
+    struct State {
+        networks: Networks,
+        last: Option<(std::time::Instant, u64, u64)>,
+        rates: (Option<f64>, Option<f64>),
+    }
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    let Ok(mut guard) = STATE.lock() else { return (None, None) };
+    let state = guard.get_or_insert_with(|| State {
+        networks: Networks::new(),
+        last: None,
+        rates: (None, None),
+    });
+    let now = std::time::Instant::now();
+    if let Some((at, _, _)) = state.last {
+        if now.duration_since(at) < Duration::from_secs(1) {
+            return state.rates;
+        }
+    }
+
+    // refresh_list also picks up adapters that appeared since the last reading.
+    state.networks.refresh_list();
+    let (rx, tx) = state
+        .networks
+        .iter()
+        .filter(|(name, _)| !is_loopback(name))
+        .fold((0u64, 0u64), |(rx, tx), (_, data)| {
+            (rx + data.total_received(), tx + data.total_transmitted())
+        });
+
+    if let Some((at, last_rx, last_tx)) = state.last {
+        let seconds = now.duration_since(at).as_secs_f64();
+        // A total that went down means an adapter went away: skip this reading.
+        if rx >= last_rx && tx >= last_tx {
+            state.rates = (
+                Some((rx - last_rx) as f64 / seconds),
+                Some((tx - last_tx) as f64 / seconds),
+            );
+        }
+    }
+    state.last = Some((now, rx, tx));
+    state.rates
+}
+
+fn is_loopback(name: &str) -> bool {
+    name == "lo" || name.to_ascii_lowercase().contains("loopback")
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +479,12 @@ async fn get_gpu_temperature(components: &Components) -> Option<f32> {
 
 #[tauri::command]
 pub async fn get_system_metrics() -> Result<SystemMetrics, String> {
+    let mut metrics = collect_metrics().await;
+    (metrics.net_down, metrics.net_up) = network_rates();
+    Ok(metrics)
+}
+
+async fn collect_metrics() -> SystemMetrics {
     if let Some(mut metrics) = sidecar_metrics().await {
         if metrics.gpu_usage.is_none() {
             #[cfg(target_os = "windows")]
@@ -399,7 +492,7 @@ pub async fn get_system_metrics() -> Result<SystemMetrics, String> {
                 metrics.gpu_usage = nvml_gpu_usage();
             }
         }
-        return Ok(metrics);
+        return metrics;
     }
 
     // Fallback на sysinfo, если sidecar недоступен
@@ -446,7 +539,7 @@ pub async fn get_system_metrics() -> Result<SystemMetrics, String> {
         })
         .collect();
 
-    Ok(SystemMetrics {
+    SystemMetrics {
         cpu_usage,
         cpu_temperature,
         gpu_usage,
@@ -459,7 +552,8 @@ pub async fn get_system_metrics() -> Result<SystemMetrics, String> {
         } else {
             None
         },
-    })
+        ..Default::default()
+    }
 }
 
 /// Stops the sidecar only if this app launched it as a child process.

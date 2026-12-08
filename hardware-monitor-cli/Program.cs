@@ -227,6 +227,7 @@ public class HardwareMonitorService : BackgroundService
         }
 
         var (memTotal, memUsed) = MemoryHelper.GetMemoryInfo();
+        var extra = CollectExtraSensors();
 
         return new SystemMetrics
         {
@@ -237,6 +238,15 @@ public class HardwareMonitorService : BackgroundService
             MemoryTotal = memTotal,
             MemoryUsed = memUsed,
             Disks = disks,
+            CpuPower = extra.CpuPower,
+            CpuClock = extra.CpuClock,
+            GpuPower = extra.GpuPower,
+            GpuClock = extra.GpuClock,
+            VramUsed = extra.VramUsed,
+            VramTotal = extra.VramTotal,
+            FanCpu = extra.FanCpu,
+            FanGpu = extra.FanGpu,
+            FanCase = extra.FanCase,
             // Explains a missing CPU temperature to the UI: the driver (PawnIO) needs a
             // privileged process and must be installed system-wide.
             CpuTemperatureIssue = cpuTemp.HasValue ? null
@@ -244,6 +254,86 @@ public class HardwareMonitorService : BackgroundService
                 : !LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled ? "no_driver"
                 : null
         };
+    }
+
+    /// <summary>
+    /// Power, clocks, VRAM and fans for the live values. Reads sensors that
+    /// CollectMetrics has just updated; motherboard fans are on its sub-hardware
+    /// (the Super I/O chip), which is updated here.
+    /// </summary>
+    private ExtraSensors CollectExtraSensors()
+    {
+        var result = new ExtraSensors();
+        static string Name(ISensor s) => s.Name?.ToLower() ?? "";
+        static bool Valid(ISensor s) => s.Value.HasValue && !float.IsNaN(s.Value.Value);
+
+        // CPU: package power, average of the per-core clocks.
+        var cpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
+        if (cpu != null)
+        {
+            var power = cpu.Sensors.Where(s => s.SensorType == SensorType.Power && Valid(s)).ToList();
+            result.CpuPower = (power.FirstOrDefault(s => Name(s).Contains("package"))
+                               ?? power.FirstOrDefault())?.Value;
+            var clocks = cpu.Sensors
+                .Where(s => s.SensorType == SensorType.Clock && Valid(s) && s.Value > 0
+                            && Name(s).StartsWith("core #") && !Name(s).Contains("effective"))
+                .Select(s => s.Value!.Value)
+                .ToList();
+            if (clocks.Count > 0) result.CpuClock = clocks.Average();
+        }
+
+        // GPU: the discrete one when there are several.
+        var gpu = _computer.Hardware
+            .Where(h => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)
+            .OrderBy(h => h.HardwareType switch
+            {
+                HardwareType.GpuNvidia => 0,
+                HardwareType.GpuAmd => 1,
+                _ => 2
+            })
+            .FirstOrDefault();
+        if (gpu != null)
+        {
+            // The first sensor whose name contains the first name that matches any;
+            // with no names, the first sensor of the type.
+            ISensor? Find(SensorType type, params string[] names)
+            {
+                var sensors = gpu.Sensors.Where(s => s.SensorType == type && Valid(s)).ToList();
+                if (names.Length == 0) return sensors.FirstOrDefault();
+                foreach (var name in names)
+                {
+                    var hit = sensors.FirstOrDefault(s => Name(s).Contains(name));
+                    if (hit != null) return hit;
+                }
+                return null;
+            }
+
+            result.GpuPower = (Find(SensorType.Power, "package", "core", "total")
+                               ?? Find(SensorType.Power))?.Value;
+            result.GpuClock = Find(SensorType.Clock, "core")?.Value;
+            result.VramUsed = Find(SensorType.SmallData, "gpu memory used", "d3d dedicated memory used")?.Value;
+            result.VramTotal = Find(SensorType.SmallData, "gpu memory total", "d3d dedicated memory total")?.Value;
+            var gpuFans = gpu.Sensors.Where(s => s.SensorType == SensorType.Fan && Valid(s)).ToList();
+            if (gpuFans.Count > 0) result.FanGpu = gpuFans.Max(s => s.Value!.Value);
+        }
+
+        // Motherboard fans: one named after the CPU, else the first; the rest are
+        // case fans, and the fastest of them is shown.
+        var boardFans = new List<ISensor>();
+        foreach (var board in _computer.Hardware.Where(h => h.HardwareType == HardwareType.Motherboard))
+        {
+            foreach (var sub in board.SubHardware)
+            {
+                sub.Update();
+                boardFans.AddRange(sub.Sensors.Where(s => s.SensorType == SensorType.Fan && Valid(s)));
+            }
+        }
+        var cpuFan = boardFans.FirstOrDefault(s => Name(s).Contains("cpu")) ?? boardFans.FirstOrDefault();
+        result.FanCpu = cpuFan?.Value;
+        var caseFans = boardFans.Where(s => s != cpuFan && !Name(s).Contains("pump")).ToList();
+        if (caseFans.Count > 0) result.FanCase = caseFans.Max(s => s.Value!.Value);
+
+        return result;
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -256,6 +346,11 @@ public class HardwareMonitorService : BackgroundService
 }
 
 // ─── Модели ────────────────────────────────────────────────────────────────────
+
+class ExtraSensors
+{
+    public float? CpuPower, CpuClock, GpuPower, GpuClock, VramUsed, VramTotal, FanCpu, FanGpu, FanCase;
+}
 
 class DiskUsage
 {
@@ -277,6 +372,15 @@ class SystemMetrics
     [JsonPropertyName("memory_used")] public ulong MemoryUsed { get; set; }
     [JsonPropertyName("disks")] public List<DiskUsage> Disks { get; set; } = new();
     [JsonPropertyName("cpu_temperature_issue")] public string? CpuTemperatureIssue { get; set; }
+    [JsonPropertyName("cpu_power")] public float? CpuPower { get; set; }
+    [JsonPropertyName("cpu_clock")] public float? CpuClock { get; set; }
+    [JsonPropertyName("gpu_power")] public float? GpuPower { get; set; }
+    [JsonPropertyName("gpu_clock")] public float? GpuClock { get; set; }
+    [JsonPropertyName("vram_used")] public float? VramUsed { get; set; }
+    [JsonPropertyName("vram_total")] public float? VramTotal { get; set; }
+    [JsonPropertyName("fan_cpu")] public float? FanCpu { get; set; }
+    [JsonPropertyName("fan_gpu")] public float? FanGpu { get; set; }
+    [JsonPropertyName("fan_case")] public float? FanCase { get; set; }
 }
 
 [StructLayout(LayoutKind.Sequential)]
