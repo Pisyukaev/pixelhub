@@ -85,6 +85,7 @@ export const LIVE_VALUES: { key: string; labelKey: string; sample: string; group
   { key: 'fan_cpu', labelKey: 'fanCpu', sample: '1180', group: 'fans' },
   { key: 'fan_gpu', labelKey: 'fanGpu', sample: '1150', group: 'fans' },
   { key: 'fan_case', labelKey: 'fanCase', sample: '840', group: 'fans' },
+  { key: 'fan_pump', labelKey: 'fanPump', sample: '2100', group: 'fans' },
   { key: 'net_down', labelKey: 'netDown', sample: '12.4', group: 'network' },
   { key: 'net_up', labelKey: 'netUp', sample: '0.8', group: 'network' },
   { key: 'time', labelKey: 'time', sample: '21:05', group: 'clock' },
