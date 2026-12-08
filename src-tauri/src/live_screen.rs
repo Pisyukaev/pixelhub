@@ -378,9 +378,12 @@ async fn cached_metrics() -> Option<SystemMetrics> {
     Some(metrics)
 }
 
-/// True if the template has a placeholder other than the game ones.
+/// True if the template has a placeholder other than the game and clock ones.
 fn uses_metrics(template: &str) -> bool {
-    template.split('{').skip(1).any(|part| !part.starts_with("dota_"))
+    template.split('{').skip(1).any(|part| {
+        let key = part.split('}').next().unwrap_or(part);
+        !key.starts_with("dota_") && !CLOCK_KEYS.contains(&key)
+    })
 }
 
 /// Path of a `GET` request line, without the query string.
@@ -458,13 +461,41 @@ pub fn render_template(template: &str, metrics: Option<&SystemMetrics>) -> Strin
     out
 }
 
+/// Placeholders read from the PC's clock, without metrics.
+const CLOCK_KEYS: [&str; 5] = ["time", "time_us", "date", "date_us", "uptime"];
+
+/// The PC's local time and date, and how long it has been up.
+fn clock_value(key: &str, now: chrono::NaiveDateTime, uptime_secs: u64) -> Option<String> {
+    Some(match key {
+        "time" => now.format("%H:%M").to_string(),
+        "time_us" => now.format("%-I:%M").to_string(),
+        "date" => now.format("%d.%m").to_string(),
+        "date_us" => now.format("%m/%d").to_string(),
+        "uptime" => {
+            let (days, hours, minutes) =
+                (uptime_secs / 86_400, uptime_secs % 86_400 / 3600, uptime_secs % 3600 / 60);
+            if days > 0 {
+                format!("{}d {:02}:{:02}", days, hours, minutes)
+            } else {
+                format!("{}:{:02}", hours, minutes)
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// `None` for an unknown key; `Some(None)` when the value is unavailable.
 fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Option<String>> {
     if key.starts_with("dota_") {
         return crate::dota2::placeholder_value(key);
     }
+    if CLOCK_KEYS.contains(&key) {
+        let now = chrono::Local::now().naive_local();
+        return Some(clock_value(key, now, sysinfo::System::uptime()));
+    }
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     let whole = |v: f32| format!("{:.0}", v);
+    let mbit = |bytes_per_sec: f64| format!("{:.1}", bytes_per_sec * 8.0 / 1_000_000.0);
     let value = |f: fn(&SystemMetrics) -> Option<String>| metrics.and_then(f);
 
     Some(match key {
@@ -486,6 +517,20 @@ fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Optio
                 .or_else(|| m.disks.first())
                 .map(|d| format!("{:.0}", d.usage_percent))
         }),
+        "cpu_power" => metrics.and_then(|m| m.cpu_power).map(whole),
+        "cpu_clock" => metrics.and_then(|m| m.cpu_clock).map(whole),
+        "gpu_power" => metrics.and_then(|m| m.gpu_power).map(whole),
+        "gpu_clock" => metrics.and_then(|m| m.gpu_clock).map(whole),
+        "vram" => value(|m| match (m.vram_used, m.vram_total) {
+            (Some(used), Some(total)) if total > 0.0 => Some(format!("{:.0}", used / total * 100.0)),
+            _ => None,
+        }),
+        "vram_used" => metrics.and_then(|m| m.vram_used).map(|mb| format!("{:.1}", mb / 1024.0)),
+        "fan_cpu" => metrics.and_then(|m| m.fan_cpu).map(whole),
+        "fan_gpu" => metrics.and_then(|m| m.fan_gpu).map(whole),
+        "fan_case" => metrics.and_then(|m| m.fan_case).map(whole),
+        "net_down" => metrics.and_then(|m| m.net_down).map(mbit),
+        "net_up" => metrics.and_then(|m| m.net_up).map(mbit),
         _ => return None,
     })
 }
@@ -523,7 +568,48 @@ mod tests {
                 },
             ],
             cpu_temperature_issue: None,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn renders_sensor_and_network_placeholders() {
+        let m = SystemMetrics {
+            cpu_power: Some(65.4),
+            cpu_clock: Some(4521.7),
+            gpu_power: Some(212.0),
+            gpu_clock: Some(2610.0),
+            vram_used: Some(6144.0),
+            vram_total: Some(12288.0),
+            fan_cpu: Some(1180.0),
+            fan_case: Some(840.0),
+            net_down: Some(12_500_000.0),
+            net_up: Some(50_000.0),
+            ..metrics()
+        };
+        assert_eq!(render_template("{cpu_power}W {cpu_clock}", Some(&m)), "65W 4522");
+        assert_eq!(render_template("{gpu_power}W {gpu_clock}", Some(&m)), "212W 2610");
+        assert_eq!(render_template("{vram}% {vram_used}G", Some(&m)), "50% 6.0G");
+        assert_eq!(render_template("{fan_cpu} {fan_gpu} {fan_case}", Some(&m)), "1180 -- 840");
+        assert_eq!(render_template("{net_down}/{net_up}", Some(&m)), "100.0/0.4");
+        // Without a total there is no percentage.
+        let no_total = SystemMetrics { vram_total: None, ..m };
+        assert_eq!(render_template("{vram}", Some(&no_total)), "--");
+    }
+
+    #[test]
+    fn clock_values() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 7).unwrap().and_hms_opt(21, 5, 9).unwrap();
+        let at = |key| clock_value(key, now, 0).unwrap();
+        assert_eq!(at("time"), "21:05");
+        assert_eq!(at("time_us"), "9:05");
+        assert_eq!(at("date"), "07.03");
+        assert_eq!(at("date_us"), "03/07");
+        assert_eq!(clock_value("uptime", now, 3 * 3600 + 7 * 60).unwrap(), "3:07");
+        assert_eq!(clock_value("uptime", now, 2 * 86_400 + 4 * 3600 + 12 * 60).unwrap(), "2d 04:12");
+        assert_eq!(clock_value("cpu", now, 0), None);
+        // Real clock: always filled in, never "--".
+        assert!(!render_template("{time} {date} {uptime}", None).contains("--"));
     }
 
     #[test]
@@ -555,6 +641,8 @@ mod tests {
         assert!(!uses_metrics("K {dota_kills}"));
         assert!(uses_metrics("{dota_kills} {cpu}"));
         assert!(!uses_metrics("plain"));
+        assert!(!uses_metrics("{time} {date} {uptime}"));
+        assert!(uses_metrics("{time} {net_down}"));
         assert_eq!(render_template("{dota_nope}", None), "{dota_nope}");
     }
 

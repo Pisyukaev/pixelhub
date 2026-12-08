@@ -80,11 +80,12 @@ onMounted(() => {
       <el-input ref="input" :model-value="current.content" :placeholder="t('textElement.textContent')" maxlength="511"
         @update:model-value="(v: string) => change('content', v)" />
       <el-color-picker :model-value="current.color" @update:model-value="(v) => change('color', v?.toUpperCase())" />
-      <el-dropdown trigger="click" @command="insertValue">
+      <el-dropdown trigger="click" max-height="360px" @command="insertValue">
         <el-button :icon="Odometer">{{ t('textElement.insertValue') }}</el-button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item v-for="value in LIVE_VALUES" :key="value.key" :command="value.key">
+            <el-dropdown-item v-for="(value, index) in LIVE_VALUES" :key="value.key" :command="value.key"
+              :divided="index > 0 && LIVE_VALUES[index - 1].group !== value.group">
               <span>{{ t(`liveValue.${value.labelKey}`) }}</span>
               <code class="placeholder">{{ placeholderOf(value.key) }}</code>
             </el-dropdown-item>

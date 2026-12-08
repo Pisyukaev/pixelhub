@@ -17,6 +17,25 @@ export interface SystemMetrics {
   disks: DiskUsage[];
   /** Why cpu_temperature is null (see the sidecar). */
   cpu_temperature_issue?: 'not_elevated' | 'no_driver' | 'no_sidecar' | null;
+  // From the sidecar only; null without it or without the sensor.
+  /** W */
+  cpu_power?: number | null;
+  /** MHz, average over the cores */
+  cpu_clock?: number | null;
+  /** W */
+  gpu_power?: number | null;
+  /** MHz */
+  gpu_clock?: number | null;
+  /** Dedicated GPU memory, MB */
+  vram_used?: number | null;
+  vram_total?: number | null;
+  /** RPM: the CPU fan, the GPU's fan, the fastest other fan */
+  fan_cpu?: number | null;
+  fan_gpu?: number | null;
+  fan_case?: number | null;
+  /** Bytes per second over all network interfaces */
+  net_down?: number | null;
+  net_up?: number | null;
 }
 
 /** Whether PC Monitor metrics reach a device (`PcMonitorStatus` in pc_monitor.rs). */

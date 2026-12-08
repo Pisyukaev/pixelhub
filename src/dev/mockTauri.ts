@@ -86,6 +86,9 @@ let autostart = false;
 const jitter = (base: number, spread: number) =>
   Math.max(0, Math.min(100, base + (Math.random() - 0.5) * spread));
 
+/** Like jitter, without the 0–100 clamp: watts, MHz, RPM, bytes per second. */
+const around = (base: number, spread: number) => Math.max(0, base + (Math.random() - 0.5) * spread);
+
 function systemMetrics() {
   const gb = 1024 ** 3;
   return {
@@ -100,6 +103,17 @@ function systemMetrics() {
       { name: 'Data', mount_point: 'D:\\', total_space: 2000 * gb, available_space: 1500 * gb, used_space: 500 * gb, usage_percent: 25 },
     ],
     cpu_temperature_issue: null,
+    cpu_power: around(65, 20),
+    cpu_clock: around(4500, 300),
+    gpu_power: around(120, 60),
+    gpu_clock: around(2300, 300),
+    vram_used: around(5200, 400),
+    vram_total: 12227,
+    fan_cpu: around(1180, 80),
+    fan_gpu: around(1150, 60),
+    fan_case: around(840, 40),
+    net_down: around(600_000, 500_000),
+    net_up: around(60_000, 50_000),
   };
 }
 
@@ -189,6 +203,19 @@ function mockTemplate(template: string): string {
     gpu: String(Math.round(m.gpu_usage)),
     gpu_temp: String(Math.round(m.gpu_temperature)),
     ram: String(Math.round((m.memory_used / m.memory_total) * 100)),
+    cpu_power: String(Math.round(m.cpu_power)),
+    cpu_clock: String(Math.round(m.cpu_clock)),
+    gpu_power: String(Math.round(m.gpu_power)),
+    gpu_clock: String(Math.round(m.gpu_clock)),
+    vram: String(Math.round((m.vram_used / m.vram_total) * 100)),
+    vram_used: (m.vram_used / 1024).toFixed(1),
+    fan_cpu: String(Math.round(m.fan_cpu)),
+    fan_gpu: String(Math.round(m.fan_gpu)),
+    fan_case: String(Math.round(m.fan_case)),
+    net_down: ((m.net_down * 8) / 1e6).toFixed(1),
+    net_up: ((m.net_up * 8) / 1e6).toFixed(1),
+    time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+    date: new Date().toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
     ...dota2Status().values,
   };
   return template.replace(/\{([a-z_]+)\}/g, (_, key: string) => values[key] ?? (key.startsWith('dota_') ? '--' : '42'));
