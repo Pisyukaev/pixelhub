@@ -947,6 +947,7 @@ dependencies = [
  "tokio",
  "wiremock",
  "wmi",
+ "zip",
 ]
 
 [[package]]

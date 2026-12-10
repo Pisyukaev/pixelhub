@@ -1,4 +1,5 @@
 mod app_settings;
+mod backup;
 mod device_commands;
 mod dial_preview;
 mod divoom_api;
@@ -102,6 +103,9 @@ pub fn run() {
             image_store::store_screen_image,
             image_store::read_stored_image,
             image_store::prune_stored_images,
+            backup::export_backup,
+            backup::read_backup_file,
+            backup::restore_backup_images,
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
             screen_state::get_device_screens,
