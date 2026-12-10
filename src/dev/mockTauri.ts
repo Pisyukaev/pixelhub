@@ -489,8 +489,43 @@ export function installTauriMock() {
       case 'plugin:updater|check':
         await delay(500);
         return null;
-      case 'plugin:dialog|open':
+      case 'plugin:dialog|open': {
+        const filters = (args.options as { filters?: { extensions?: string[] }[] } | undefined)?.filters;
+        if (filters?.some((f) => f.extensions?.includes('zip'))) return 'mock-pixelhub-backup.zip';
         return null;
+      }
+      case 'plugin:dialog|save':
+        return 'mock-pixelhub-backup.zip';
+      case 'export_backup': {
+        const images = Array.isArray(args.images) ? (args.images as string[]) : [];
+        sessionStorage.setItem('__mock_backup', JSON.stringify({ settings: args.settings, images }));
+        return images.length;
+      }
+      case 'read_backup_file': {
+        const saved = sessionStorage.getItem('__mock_backup');
+        if (saved) return JSON.parse(saved);
+        return {
+          settings: JSON.stringify({
+            format: 'pixelhub-backup',
+            version: 1,
+            app_version: '1.0.2-dev',
+            created_at: new Date().toISOString(),
+            storage: {
+              known_devices: JSON.stringify([devices[0]]),
+              'divoom-monitor-theme': 'dark',
+              'pc_monitor_192.168.1.42': JSON.stringify({ enabled: true, lcdIndex: 0 }),
+            },
+            close_to_tray: true,
+          }),
+          images: [],
+        };
+      }
+      case 'restore_backup_images': {
+        const saved = sessionStorage.getItem('__mock_backup');
+        if (!saved) return 0;
+        const parsed = JSON.parse(saved) as { images?: string[] };
+        return parsed.images?.length ?? 0;
+      }
       case 'start_pc_monitor':
         startPcLoop(args.ipAddress as string, args.lcdIndex as number, (args.disk as string | null) ?? null,
           (sendArgs) => handle('send_pc_metrics', sendArgs));
