@@ -272,6 +272,8 @@ export default {
     instantNote: 'The image is sent to the device right away together with the screen texts, and saved to be re-sent on startup.',
     imageLoaded: 'Image sent to the device',
     imageLoadError: 'Image load error: {error}',
+    gifBadge: 'GIF · {count} frames',
+    gifShortened: 'This GIF has {total} frames — only the first {max} will play on the device.',
     storedImage: 'Picture from the computer',
     enterImageUrl: 'Enter image URL',
     textSent: 'Text sent to device',

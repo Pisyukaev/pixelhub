@@ -5,6 +5,7 @@ mod dial_preview;
 mod divoom_api;
 mod divoom_protocol;
 mod dota2;
+mod gif_frames;
 mod image_store;
 mod draw_commands;
 mod live_screen;
@@ -98,6 +99,7 @@ pub fn run() {
             draw_commands::upload_image_from_url,
             draw_commands::upload_image_from_file,
             draw_commands::upload_image_data,
+            draw_commands::upload_animated_image,
             draw_commands::fetch_image_base64,
             draw_commands::get_lcd_info,
             draw_commands::activate_pc_monitor,

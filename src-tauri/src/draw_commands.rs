@@ -1,15 +1,18 @@
 use base64::{engine::general_purpose, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageEncoder};
+use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::divoom_api::{
     discover_devices_at, get_5lcd_info_at, send_command, send_command_with_timeout,
 };
 use crate::divoom_protocol::{self as proto, CLOUD_BASE_URL};
+use crate::gif_frames;
 use crate::models::LcdInfoResponse;
 
 /// Times Gate LCD side, in pixels.
@@ -36,6 +39,26 @@ fn get_next_pic_id() -> u32 {
     PIC_ID_COUNTER
         .get_or_init(|| AtomicU32::new(initial_pic_id()))
         .fetch_add(1, Ordering::Relaxed)
+}
+
+/// Per-screen generation counter so a newer upload (static, animated, or live)
+/// supersedes an in-flight multi-frame animation instead of interleaving frames.
+fn upload_seqs() -> &'static Mutex<HashMap<(String, u32), u64>> {
+    static SEQS: OnceLock<Mutex<HashMap<(String, u32), u64>>> = OnceLock::new();
+    SEQS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn bump_upload_seq(ip_address: &str, screen_index: u32) -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut map = upload_seqs().lock().unwrap_or_else(|e| e.into_inner());
+    map.insert((ip_address.to_string(), screen_index), seq);
+    seq
+}
+
+fn is_current_upload(ip_address: &str, screen_index: u32, seq: u64) -> bool {
+    let map = upload_seqs().lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&(ip_address.to_string(), screen_index)).copied() == Some(seq)
 }
 
 /// Resizes to exactly `width`x`height` and encodes as JPEG (RGB, as the docs expect).
@@ -93,6 +116,7 @@ fn load_image_from_file(file_path: &str) -> Result<DynamicImage, String> {
 }
 
 async fn send_image(ip_address: &str, screen_index: u32, img: DynamicImage) -> Result<(), String> {
+    bump_upload_seq(ip_address, screen_index);
     // A static picture replaces the screen's live values, if it had any.
     crate::live_screen::forget(ip_address, screen_index);
     let jpeg = resize_image(img, LCD_SIZE, LCD_SIZE)?;
@@ -178,6 +202,91 @@ pub async fn upload_image_data(
 ) -> Result<(), String> {
     let img = decode_base64_image(&data)?;
     send_image(&ip_address, screen_index, img).await
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AnimatedUploadResult {
+    pub total_frames: usize,
+    pub sent_frames: usize,
+    pub truncated: bool,
+}
+
+/// Decodes an animated GIF (`data`), draws an optional transparent 128 × 128
+/// PNG text `overlay` over every frame, caps the frame count to
+/// `gif_frames::MAX_GIF_FRAMES`, and sends all frames sequentially with
+/// `Draw/SendHttpGif` under one `PicID`.
+#[tauri::command]
+pub async fn upload_animated_image(
+    ip_address: String,
+    screen_index: u32,
+    data: String,
+    overlay: Option<String>,
+) -> Result<AnimatedUploadResult, String> {
+    let seq = bump_upload_seq(&ip_address, screen_index);
+    crate::live_screen::forget(&ip_address, screen_index);
+
+    let (jpegs_b64, preview_gif, speed_ms, total_frames, truncated) =
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let bytes = gif_frames::decode_base64_bytes(&data)?;
+            let text_overlay = gif_frames::decode_overlay(overlay.as_deref(), LCD_SIZE)?;
+            let anim = gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), LCD_SIZE)?;
+            let speed_ms = anim.average_delay_ms();
+            let mut jpegs_b64 = Vec::with_capacity(anim.frames.len());
+            for frame in &anim.frames {
+                let jpeg = gif_frames::encode_frame_jpeg(&frame.rgba)?;
+                jpegs_b64.push(general_purpose::STANDARD.encode(&jpeg));
+            }
+            let preview_gif = if anim.frames.len() > 1 {
+                gif_frames::encode_animated_gif(&anim.frames).ok()
+            } else {
+                None
+            };
+            Ok((jpegs_b64, preview_gif, speed_ms, anim.total_frames, anim.truncated))
+        })
+        .await
+        .map_err(|e| format!("Failed to process animated GIF: {}", e))??;
+
+    let sent_frames = jpegs_b64.len();
+    let pic_num = sent_frames as u32;
+    let pic_id = get_next_pic_id();
+
+    for (offset, jpeg_b64) in jpegs_b64.iter().enumerate() {
+        if !is_current_upload(&ip_address, screen_index, seq) {
+            return Ok(AnimatedUploadResult {
+                total_frames,
+                sent_frames: offset,
+                truncated,
+            });
+        }
+        let payload = proto::send_http_gif_frame(
+            screen_index,
+            pic_id,
+            LCD_SIZE,
+            pic_num,
+            offset as u32,
+            speed_ms,
+            jpeg_b64,
+        );
+        send_command_with_timeout(&ip_address, &payload, IMAGE_UPLOAD_TIMEOUT)
+            .await
+            .map_err(|e| format!("Failed to send frame {}/{}: {}", offset + 1, pic_num, e))?;
+    }
+
+    if is_current_upload(&ip_address, screen_index, seq) {
+        if let Some(gif) = preview_gif {
+            crate::screen_state::set_gif(&ip_address, screen_index, gif);
+        } else if let Some(first_b64) = jpegs_b64.first() {
+            if let Ok(jpeg) = general_purpose::STANDARD.decode(first_b64) {
+                crate::screen_state::set_image(&ip_address, screen_index, jpeg);
+            }
+        }
+    }
+
+    Ok(AnimatedUploadResult {
+        total_frames,
+        sent_frames,
+        truncated,
+    })
 }
 
 /// Downloads an image for the frontend canvas as a `data:` URL. Drawing a
@@ -592,5 +701,175 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not found"), "{err}");
+    }
+
+    fn make_test_gif(colors: &[[u8; 4]], delay_ms: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+            let frames = colors.iter().map(|&c| {
+                image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(16, 16, image::Rgba(c)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay_ms, 1),
+                )
+            });
+            enc.encode_frames(frames).unwrap();
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn upload_animated_image_sends_all_frames_with_same_pic_id_and_overlay() {
+        let server = ok_device().await;
+        let gif = make_test_gif(
+            &[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]],
+            90,
+        );
+        let gif_url = format!(
+            "data:image/gif;base64,{}",
+            general_purpose::STANDARD.encode(&gif)
+        );
+        // Transparent overlay with a white square at (0..16, 0..16).
+        let mut ov = image::RgbaImage::from_pixel(128, 128, image::Rgba([0, 0, 0, 0]));
+        for y in 0..16 {
+            for x in 0..16 {
+                ov.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut ov_png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(ov)
+            .write_to(&mut ov_png, image::ImageOutputFormat::Png)
+            .unwrap();
+        let ov_url = format!(
+            "data:image/png;base64,{}",
+            general_purpose::STANDARD.encode(ov_png.into_inner())
+        );
+
+        let res = upload_animated_image(host(&server), 2, gif_url, Some(ov_url))
+            .await
+            .unwrap();
+        assert_eq!(
+            res,
+            AnimatedUploadResult { total_frames: 3, sent_frames: 3, truncated: false }
+        );
+
+        let bodies = sent_bodies(&server).await;
+        assert_eq!(bodies.len(), 3);
+        let pic_id = bodies[0]["PicID"].as_u64().unwrap();
+        for (i, body) in bodies.iter().enumerate() {
+            assert_eq!(body["Command"], "Draw/SendHttpGif");
+            assert_eq!(body["LcdArray"], json!([0, 0, 1, 0, 0]));
+            assert_eq!(body["PicNum"], 3);
+            assert_eq!(body["PicOffset"], i);
+            assert_eq!(body["PicID"], pic_id);
+            assert_eq!(body["PicSpeed"], 90);
+            assert_eq!(body["PicWidth"], 128);
+            let jpeg = general_purpose::STANDARD
+                .decode(body["PicData"].as_str().unwrap())
+                .unwrap();
+            let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+            assert_eq!(decoded.dimensions(), (128, 128));
+            // Overlay white square at (8, 8) is present on every frame.
+            let ov_px = decoded.get_pixel(8, 8);
+            assert!(ov_px[0] > 200 && ov_px[1] > 200 && ov_px[2] > 200, "overlay white: {ov_px:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_animated_image_truncates_beyond_max_frames() {
+        let server = ok_device().await;
+        let colors = vec![[0, 128, 255, 255]; gif_frames::MAX_GIF_FRAMES + 5];
+        let gif = make_test_gif(&colors, 60);
+        let gif_url = format!(
+            "data:image/gif;base64,{}",
+            general_purpose::STANDARD.encode(&gif)
+        );
+
+        let res = upload_animated_image(host(&server), 0, gif_url, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            res,
+            AnimatedUploadResult {
+                total_frames: gif_frames::MAX_GIF_FRAMES + 5,
+                sent_frames: gif_frames::MAX_GIF_FRAMES,
+                truncated: true,
+            }
+        );
+        let bodies = sent_bodies(&server).await;
+        assert_eq!(bodies.len(), gif_frames::MAX_GIF_FRAMES);
+        assert_eq!(bodies[0]["PicNum"], gif_frames::MAX_GIF_FRAMES);
+        assert_eq!(bodies.last().unwrap()["PicOffset"], gif_frames::MAX_GIF_FRAMES - 1);
+    }
+
+    /// Manual check on a real Times Gate: sends a 6-frame animated GIF with a
+    /// static overlay to LCD 0 (or `DIVOOM_TEST_SCREEN`).
+    ///
+    /// DIVOOM_TEST_IP=192.168.1.147 cargo test animated_gif_on_device -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn animated_gif_on_device() {
+        dotenvy::dotenv().ok();
+        let ip = std::env::var("DIVOOM_TEST_IP").expect("set DIVOOM_TEST_IP");
+        let screen: u32 = std::env::var("DIVOOM_TEST_SCREEN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let token = std::env::var("DIVOOM_LOCAL_TOKEN").ok().and_then(|t| t.trim().parse().ok());
+        crate::divoom_api::set_local_token(&ip, token);
+
+        // 8-frame sweeping color bar animation so motion is obvious on the LCD.
+        let palette = [
+            [220, 40, 60, 255],
+            [240, 140, 20, 255],
+            [230, 220, 30, 255],
+            [40, 200, 90, 255],
+            [30, 180, 230, 255],
+            [80, 100, 250, 255],
+            [180, 60, 240, 255],
+            [240, 60, 160, 255],
+        ];
+        let mut gif = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+            let frames = palette.iter().enumerate().map(|(i, &c)| {
+                let mut img = image::RgbaImage::from_pixel(128, 128, image::Rgba([12, 14, 24, 255]));
+                let x0 = (i as u32) * 16;
+                for y in 24..104 {
+                    for x in x0..(x0 + 32).min(128) {
+                        img.put_pixel(x, y, image::Rgba(c));
+                    }
+                }
+                image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(120, 1))
+            });
+            enc.encode_frames(frames).unwrap();
+        }
+
+        // Static white border/bar overlay.
+        let mut ov = image::RgbaImage::from_pixel(128, 128, image::Rgba([0, 0, 0, 0]));
+        for y in 8..16 {
+            for x in 16..112 {
+                ov.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut ov_png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(ov)
+            .write_to(&mut ov_png, image::ImageOutputFormat::Png)
+            .unwrap();
+
+        let gif_url = format!("data:image/gif;base64,{}", general_purpose::STANDARD.encode(&gif));
+        let ov_url = format!(
+            "data:image/png;base64,{}",
+            general_purpose::STANDARD.encode(ov_png.into_inner())
+        );
+
+        let res = upload_animated_image(ip, screen, gif_url, Some(ov_url))
+            .await
+            .unwrap();
+        println!("animated_gif_on_device ok: {:?}", res);
     }
 }
