@@ -4,6 +4,7 @@ import type { ScreenConfigs } from '../types/screen';
 import { followDeviceIps, type IpMove } from '../utils/deviceIps';
 import { isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
 import { pushLocalToken } from '../utils/localToken';
+import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
 import { forgetDota2Device } from './useDota2';
 import { movePcMonitor } from './usePcMonitorSend';
@@ -52,6 +53,9 @@ async function applyMove({ from, to }: IpMove, resendScreens: boolean): Promise<
   // The token moved with the other settings; Rust keeps its copy by IP.
   await pushLocalToken(from);
   await pushLocalToken(to);
+  // The same for the power schedule: it stops at the old IP, starts at the new one.
+  await pushPowerSchedule(from);
+  await pushPowerSchedule(to);
   forgetDota2Device(from);
   movePcMonitor(from, to);
   if (resendScreens) await sendSavedScreens(to);

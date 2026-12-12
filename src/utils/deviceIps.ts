@@ -19,6 +19,7 @@ const IP_KEY_PREFIXES = [
   'dial_state_',
   'lcd_independence_',
   'ambient_light_',
+  'power_schedule_',
 ];
 
 export interface IpMove {

@@ -10,6 +10,7 @@ import { startPcMonitorForAllDevices } from './composables/usePcMonitorSend';
 import { startDota2Watcher } from './composables/useDota2';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
 import { syncLocalTokens } from './utils/localToken';
+import { syncPowerSchedules } from './utils/powerSchedule';
 import { prepareScreenImages } from './utils/screenImages';
 
 const { t, locale } = useI18n();
@@ -22,6 +23,7 @@ onMounted(async () => {
   prepareScreenImages();
   // Tokens must reach the backend before the first device requests.
   await syncLocalTokens();
+  syncPowerSchedules();
   startPcMonitorForAllDevices();
   sendConfigsToAllDevices();
   startDota2Watcher();
