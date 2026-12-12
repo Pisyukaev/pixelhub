@@ -5,6 +5,7 @@ mod dial_preview;
 mod divoom_api;
 mod divoom_protocol;
 mod dota2;
+mod dota2_hero;
 mod gif_frames;
 mod image_store;
 mod draw_commands;
@@ -118,6 +119,9 @@ pub fn run() {
             dota2::get_dota2_status,
             dota2::get_dota2_setup,
             dota2::install_dota2_gsi_config,
+            dota2_hero::get_cached_hero_gif,
+            dota2_hero::fetch_dota2_hero_video,
+            dota2_hero::encode_dota2_hero_gif,
             system_metrics::get_system_metrics,
             pc_monitor::start_pc_monitor,
             pc_monitor::stop_pc_monitor,

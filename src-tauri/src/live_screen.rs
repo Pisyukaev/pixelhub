@@ -225,6 +225,9 @@ fn encode_background_gif(background: &str, overlay: Option<&str>) -> Result<Vec<
     let bytes = gif_frames::decode_base64_bytes(background)?;
     if gif_frames::is_gif(&bytes) {
         let text_overlay = gif_frames::decode_overlay(overlay, LCD_SIZE)?;
+        if text_overlay.is_none() && gif_frames::is_ready_animated_gif(&bytes, LCD_SIZE) {
+            return Ok(bytes);
+        }
         let anim = gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), LCD_SIZE)?;
         if anim.frames.len() > 1 {
             return gif_frames::encode_animated_gif(&anim.frames);

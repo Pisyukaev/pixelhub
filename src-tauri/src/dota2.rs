@@ -48,8 +48,10 @@ pub const VALUE_KEYS: &[&str] = &[
     "dota_state",
     "dota_hp",
     "dota_max_hp",
+    "dota_hp_bar",
     "dota_mana",
     "dota_max_mana",
+    "dota_mana_bar",
     "dota_gold",
     "dota_gpm",
     "dota_xpm",
@@ -247,8 +249,10 @@ fn game_value(key: &str, g: &Dota2Game) -> Option<Option<String>> {
         }),
         "dota_hp" => n(g.health),
         "dota_max_hp" => n(g.max_health),
+        "dota_hp_bar" => Some(progress_bar(g.health, g.max_health, BAR_SEGMENTS)),
         "dota_mana" => n(g.mana),
         "dota_max_mana" => n(g.max_mana),
+        "dota_mana_bar" => Some(progress_bar(g.mana, g.max_mana, BAR_SEGMENTS)),
         "dota_gold" => n(g.gold),
         "dota_gpm" => n(g.gpm),
         "dota_xpm" => n(g.xpm),
@@ -265,6 +269,18 @@ fn game_value(key: &str, g: &Dota2Game) -> Option<Option<String>> {
         "dota_daytime" => Some(if g.daytime { "Day" } else { "Night" }.to_string()),
         _ => return None,
     })
+}
+
+/// Number of `|` glyphs in Times Gate font 4 that span the 116 px bar track.
+const BAR_SEGMENTS: usize = 57;
+
+fn progress_bar(current: u32, max: u32, width: usize) -> String {
+    if max == 0 || current == 0 || width == 0 {
+        return " ".to_string();
+    }
+    let ratio = (current.min(max) as f64) / (max as f64);
+    let filled = ((ratio * width as f64).round() as usize).clamp(1, width);
+    "|".repeat(filled)
 }
 
 fn format_clock(seconds: i64) -> String {
@@ -716,6 +732,16 @@ mod tests {
             library_paths_from_vdf(vdf),
             vec![r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]
         );
+    }
+
+    #[test]
+    fn progress_bar_scales_and_clamps() {
+        assert_eq!(progress_bar(0, 100, 57), " ");
+        assert_eq!(progress_bar(50, 0, 57), " ");
+        assert_eq!(progress_bar(1, 1000, 57), "|");
+        assert_eq!(progress_bar(50, 100, 57).len(), 29);
+        assert_eq!(progress_bar(100, 100, 57).len(), 57);
+        assert_eq!(progress_bar(200, 100, 57).len(), 57);
     }
 
     #[test]

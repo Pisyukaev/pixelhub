@@ -271,9 +271,24 @@ function textLayout(source: TextElement, values?: Record<string, string>) {
   return { font, content, canvasAlign, anchorX: text.x, y: text.y };
 }
 
+const DOTA_BAR_SEGMENTS = 57;
+const DOTA_BAR_WIDTH = 116;
+
 function drawText(ctx: CanvasRenderingContext2D, text: TextElement, values?: Record<string, string>) {
   if (!text.content) return;
   const { font, content, canvasAlign, anchorX, y } = textLayout(text, values);
+  // `{dota_hp_bar}` / `{dota_mana_bar}` expand to `|` glyphs on the device (2 px each in font 4);
+  // draw a solid bar in the webview preview so proportions match the Times Gate LCD.
+  if (/^\{dota_(?:hp|mana)_bar\}$/.test(text.content.trim())) {
+    const filled = (content.match(/\|/g) ?? []).length;
+    if (filled === 0) return;
+    const width = Math.min(DOTA_BAR_WIDTH, Math.round((filled / DOTA_BAR_SEGMENTS) * DOTA_BAR_WIDTH));
+    ctx.save();
+    ctx.fillStyle = text.color || '#FFFFFF';
+    ctx.fillRect(anchorX, y + 1, width, 12);
+    ctx.restore();
+    return;
+  }
   ctx.save();
   ctx.font = font;
   ctx.fillStyle = text.color || '#FFFFFF';
@@ -372,6 +387,8 @@ export interface RenderOptions {
   /** Values for live texts in the preview; samples are used for missing ones. */
   values?: Record<string, string>;
   paint?: ScreenPainter;
+  /** Optional animated GIF background (`data:image/gif;base64,...`); `null` falls back to `paint`. */
+  animatedBackground?: () => Promise<string | null>;
 }
 
 /**
@@ -380,8 +397,24 @@ export interface RenderOptions {
  */
 export async function renderScreen(
   config: Pick<ScreenConfig, 'image' | 'texts'>,
-  { liveTexts = true, values, paint }: RenderOptions = {},
+  { liveTexts = true, values, paint, animatedBackground }: RenderOptions = {},
 ): Promise<RenderedScreen> {
+  if (animatedBackground) {
+    try {
+      const gifUrl = await animatedBackground();
+      if (gifUrl) {
+        const gifBytes = gifDataUrlToBytes(gifUrl);
+        return {
+          dataUrl: renderTextOverlay(config.texts, { liveTexts, values }) ?? '',
+          animatedGifUrl: gifUrl,
+          gifFrames: gifBytes ? countGifFrames(gifBytes) : 2,
+          imageError: null,
+        };
+      }
+    } catch {
+      // Fall through to `paint` (static portrait fallback).
+    }
+  }
   if (!paint && config.image) {
     try {
       const asset = await loadScreenImageAsset(config.image);
@@ -470,8 +503,33 @@ export async function sendScreen(
   ipAddress: string,
   config: ScreenConfig,
   paint?: ScreenPainter,
+  animatedBackground?: () => Promise<string | null>,
 ): Promise<void> {
   const live = config.texts.filter(isLiveText);
+
+  if (animatedBackground) {
+    const gifUrl = await animatedBackground();
+    if (gifUrl) {
+      const overlay = renderTextOverlay(config.texts, { liveTexts: false });
+      if (live.length === 0) {
+        await invoke('upload_animated_image', {
+          ipAddress,
+          screenIndex: config.screenIndex,
+          data: gifUrl,
+          overlay,
+        });
+        return;
+      }
+      await invoke('send_live_screen', {
+        ipAddress,
+        screenIndex: config.screenIndex,
+        background: gifUrl,
+        overlay,
+        texts: buildLiveTextPayload(live),
+      });
+      return;
+    }
+  }
 
   if (!paint && config.image) {
     const asset = await loadScreenImageAsset(config.image);

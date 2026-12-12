@@ -42,6 +42,13 @@ async function renderLive(screen: DeviceScreen): Promise<string> {
     ctx.beginPath();
     ctx.rect(text.x, text.y, text.width, LIVE_TEXT_HEIGHT);
     ctx.clip();
+    if (/^\|+$/.test(content)) {
+      const width = Math.min(116, Math.round((content.length / 57) * 116));
+      ctx.fillStyle = text.color || '#FFFFFF';
+      ctx.fillRect(text.x, text.y + 1, width, 12);
+      ctx.restore();
+      continue;
+    }
     ctx.font = `bold ${font?.previewSize ?? 10}px Verdana, sans-serif`;
     ctx.fillStyle = text.color || '#FFFFFF';
     ctx.textBaseline = 'top';
