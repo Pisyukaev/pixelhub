@@ -471,6 +471,9 @@ export function installTauriMock() {
         return null;
       case 'set_tray_labels':
         return null;
+      case 'set_power_schedule':
+        console.log('[mock] power schedule', args.ipAddress, args.schedule);
+        return null;
       case 'get_close_to_tray':
         return closeToTray;
       case 'set_close_to_tray':
