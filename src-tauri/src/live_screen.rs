@@ -26,7 +26,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::divoom_api::send_command_with_timeout;
 use crate::divoom_protocol::{self as proto, NetTextItem};
-use crate::draw_commands::decode_base64_image;
+use crate::draw_commands::{bump_upload_seq, decode_base64_image};
+use crate::gif_frames;
 use crate::system_metrics::{get_system_metrics, SystemMetrics};
 
 /// Port tried first; any free port is used if it is taken.
@@ -109,8 +110,14 @@ pub async fn send_live_screen(
     screen_index: u32,
     background: String,
     texts: Vec<LiveText>,
+    overlay: Option<String>,
 ) -> Result<(), String> {
-    let gif = encode_gif(decode_base64_image(&background)?)?;
+    bump_upload_seq(&ip_address, screen_index);
+    let gif = tokio::task::spawn_blocking(move || {
+        encode_background_gif(&background, overlay.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Failed to encode background: {}", e))??;
     let port = server_port().await?;
     let host = local_ip_towards(&ip_address)?;
 
@@ -209,6 +216,30 @@ fn encode_gif(img: DynamicImage) -> Result<Vec<u8>, String> {
         .encode(rgba.as_raw(), LCD_SIZE, LCD_SIZE, image::ColorType::Rgba8)
         .map_err(|e| format!("Failed to encode background: {}", e))?;
     Ok(buffer)
+}
+
+/// Encodes the live screen background as a 128 × 128 GIF. If `background` is an
+/// animated GIF, all frames (up to `MAX_GIF_FRAMES`) are preserved with the
+/// optional static-text `overlay` drawn over each frame.
+fn encode_background_gif(background: &str, overlay: Option<&str>) -> Result<Vec<u8>, String> {
+    let bytes = gif_frames::decode_base64_bytes(background)?;
+    if gif_frames::is_gif(&bytes) {
+        let text_overlay = gif_frames::decode_overlay(overlay, LCD_SIZE)?;
+        let anim = gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), LCD_SIZE)?;
+        if anim.frames.len() > 1 {
+            return gif_frames::encode_animated_gif(&anim.frames);
+        }
+        return encode_gif(DynamicImage::ImageRgba8(anim.frames[0].rgba.clone()));
+    }
+    let mut img = decode_base64_image(background)?;
+    if let Some(ov) = gif_frames::decode_overlay(overlay, LCD_SIZE)? {
+        let mut rgba = img
+            .resize_exact(LCD_SIZE, LCD_SIZE, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        image::imageops::overlay(&mut rgba, &ov, 0, 0);
+        img = DynamicImage::ImageRgba8(rgba);
+    }
+    encode_gif(img)
 }
 
 /// This PC's address on the interface that routes to the device. Connecting
@@ -745,6 +776,7 @@ mod tests {
                 text(2, "RAM {ram}% {ram_used}G", 48, 32, "#FFFFFF"),
                 text(3, "GPU {gpu}% {gpu_temp}C", 104, 4, "#FFFF00"),
             ],
+            None,
         )
         .await
         .unwrap();
@@ -758,5 +790,129 @@ mod tests {
         assert_eq!(&gif[..6], b"GIF89a");
         assert_eq!(u16::from_le_bytes([gif[6], gif[7]]), 128);
         assert_eq!(u16::from_le_bytes([gif[8], gif[9]]), 128);
+    }
+
+    #[test]
+    fn animated_background_preserves_multiple_frames() {
+        use base64::{engine::general_purpose, Engine as _};
+        let mut raw = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut raw);
+            let frames = [[255, 0, 0, 255], [0, 0, 255, 255]].into_iter().map(|c| {
+                image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(16, 16, image::Rgba(c)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(100, 1),
+                )
+            });
+            enc.encode_frames(frames).unwrap();
+        }
+        let b64 = format!("data:image/gif;base64,{}", general_purpose::STANDARD.encode(&raw));
+        let encoded = encode_background_gif(&b64, None).unwrap();
+        assert_eq!(&encoded[..6], b"GIF89a");
+        let anim = gif_frames::decode_gif_frames(&encoded, None, LCD_SIZE).unwrap();
+        assert_eq!(anim.frames.len(), 2);
+        assert_eq!(anim.frames[0].rgba.dimensions(), (128, 128));
+    }
+
+    /// Manual check on a real Times Gate: sends an animated GIF background with
+    /// live texts to LCD 1 (or `DIVOOM_TEST_SCREEN`) and logs whether the device
+    /// fetches the background and text endpoints.
+    ///
+    /// DIVOOM_TEST_IP=192.168.1.147 cargo test animated_live_screen_on_device -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn animated_live_screen_on_device() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        dotenvy::dotenv().ok();
+        let ip = std::env::var("DIVOOM_TEST_IP").expect("set DIVOOM_TEST_IP");
+        let screen: u32 = std::env::var("DIVOOM_TEST_SCREEN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let token = std::env::var("DIVOOM_LOCAL_TOKEN").ok().and_then(|t| t.trim().parse().ok());
+        crate::divoom_api::set_local_token(&ip, token);
+        let seconds: u64 = std::env::var("DIVOOM_TEST_SECONDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(12);
+
+        let colors = [
+            [15, 30, 80, 255],
+            [20, 60, 90, 255],
+            [30, 90, 70, 255],
+            [60, 70, 30, 255],
+            [80, 30, 60, 255],
+            [45, 25, 90, 255],
+        ];
+        let mut gif = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+            let frames = colors.iter().enumerate().map(|(i, &c)| {
+                let mut img = image::RgbaImage::from_pixel(128, 128, image::Rgba(c));
+                let bar_y = 70 + (i as u32) * 6;
+                for y in bar_y..(bar_y + 6).min(128) {
+                    for x in 10..118 {
+                        img.put_pixel(x, y, image::Rgba([255, 220, 80, 255]));
+                    }
+                }
+                image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(200, 1))
+            });
+            enc.encode_frames(frames).unwrap();
+        }
+        let gif_url = format!("data:image/gif;base64,{}", general_purpose::STANDARD.encode(&gif));
+
+        if let Ok(dump_path) = std::env::var("DIVOOM_DUMP_GIF") {
+            let encoded = encode_background_gif(&gif_url, None).unwrap();
+            std::fs::write(&dump_path, &encoded).unwrap();
+            println!("dumped {} bytes to {}", encoded.len(), dump_path);
+            return;
+        }
+
+        send_live_screen(
+            ip.clone(),
+            screen,
+            gif_url,
+            vec![
+                LiveText {
+                    id: 1,
+                    template: "CPU {cpu}%".into(),
+                    x: 8,
+                    y: 12,
+                    width: 112,
+                    font: 4,
+                    color: "#00FF00".into(),
+                    align: 1,
+                },
+                LiveText {
+                    id: 2,
+                    template: "{time}".into(),
+                    x: 8,
+                    y: 38,
+                    width: 112,
+                    font: 32,
+                    color: "#FFFFFF".into(),
+                    align: 1,
+                },
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+
+        println!("animated_live_screen_on_device sent to screen {}, serving for {} s", screen, seconds);
+        for tick in 0..seconds {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let fetched = lock(screens())
+                .get(&(ip.clone(), screen))
+                .and_then(|s| s.last_fetch)
+                .is_some();
+            if tick % 3 == 0 || tick + 1 == seconds {
+                println!("t={}s device_fetched={}", tick + 1, fetched);
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import { open } from '@tauri-apps/plugin-dialog';
-import { FolderOpened, Link, Delete, Picture, Plus, Odometer, ArrowDown } from '@element-plus/icons-vue';
+import { FolderOpened, Link, Delete, Picture, Plus, Odometer, ArrowDown, WarningFilled } from '@element-plus/icons-vue';
 import ScreenPreview from './ScreenPreview.vue';
 import TextElement from './TextElement.vue';
 import {
@@ -12,7 +12,7 @@ import {
   DEFAULT_TEXT_FONT,
   DEFAULT_TEXT_SIZE,
 } from '../../constants';
-import { SCREEN_SIZE, isLiveText, sendScreen, textBoxHeight } from '../../utils/screenRender';
+import { MAX_GIF_FRAMES, SCREEN_SIZE, isLiveText, sendScreen, textBoxHeight } from '../../utils/screenRender';
 import { storeLocalImage } from '../../utils/screenImages';
 import type { ScreenTile } from '../../composables/useDeviceScreensNow';
 import type { ScreenConfig, ScreenImage, TextElement as TextElementType } from '../../types/screen';
@@ -32,6 +32,8 @@ const emit = defineEmits<{
 
 const imageUrlInput = ref('');
 const isLoadingImage = ref(false);
+const gifFrames = ref(0);
+const isGifShortened = computed(() => gifFrames.value > MAX_GIF_FRAMES);
 
 const localConfig = ref<ScreenConfig>(props.config);
 
@@ -249,7 +251,7 @@ const imageSourceTitle = computed(() => {
     <div class="preview-pane">
       <ScreenPreview :config="localConfig" :scale="320" :selected-text="selectedText" :device-picture="devicePicture"
         @update:text-position="handleUpdateTextPosition" @text-delete="handleRemoveText"
-        @text-click="selectText" />
+        @text-click="selectText" @gif-frames="gifFrames = $event" />
       <span class="app-muted preview-caption">
         {{ t('screenEditor.screenPreview', { n: config.screenIndex + 1 }) }} · 128 × 128
       </span>
@@ -266,12 +268,22 @@ const imageSourceTitle = computed(() => {
           <Picture />
         </el-icon>
         <div class="current-text">
-          <div class="app-muted current-label">{{ t('screenEditor.current') }}</div>
+          <div class="app-muted current-label">
+            {{ t('screenEditor.current') }}
+            <span v-if="gifFrames > 1" class="gif-badge">
+              {{ t('screenEditor.gifBadge', { count: Math.min(gifFrames, MAX_GIF_FRAMES) }) }}
+            </span>
+          </div>
           <div class="current-source" :title="imageSourceTitle">{{ imageSourceLabel }}</div>
         </div>
         <el-tooltip :content="t('screenEditor.removeImage')" placement="top">
           <el-button :icon="Delete" text circle type="danger" @click="handleRemoveImage" />
         </el-tooltip>
+      </div>
+
+      <div v-if="localConfig.image && isGifShortened" class="gif-warning">
+        <el-icon class="gif-warning-icon"><WarningFilled /></el-icon>
+        <span>{{ t('screenEditor.gifShortened', { total: gifFrames, max: MAX_GIF_FRAMES }) }}</span>
       </div>
 
       <button class="dropzone" :disabled="isLoadingImage" @click="handleLoadLocalImage">
@@ -528,7 +540,40 @@ const imageSourceTitle = computed(() => {
 }
 
 .current-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 12px;
+}
+
+.gif-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gif-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--app-radius-sm);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.gif-warning-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--el-color-warning);
 }
 
 .current-source {

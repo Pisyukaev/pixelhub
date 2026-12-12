@@ -66,7 +66,7 @@ const answers = (ip: string) =>
 /** Commands that go to the device itself (not to the cloud or the PC). */
 const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
-  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'upload_image_data', 'send_live_screen', 'send_pc_metrics',
+  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock',
 ]);
 
@@ -324,6 +324,58 @@ function stopPcLoop(ip: string) {
   if (pcStatus[ip]) Object.assign(pcStatus[ip], { running: false, next_send_at: null });
 }
 
+/** Minimal valid looping animated GIF89a (4 × 4, 2-color table per frame) for dev mock. */
+function mockAnimatedGifDataUrl(frameCount: number): string {
+  const bytes: number[] = [];
+  const push = (...vals: number[]) => bytes.push(...vals);
+  // Header + Logical Screen Descriptor (4x4, no GCT)
+  push(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 4, 0, 4, 0, 0x00, 0, 0);
+  // NETSCAPE2.0 looping extension (infinite)
+  push(0x21, 0xff, 11, ...Array.from('NETSCAPE2.0', (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0);
+  const palette: [number, number, number][] = [
+    [124, 124, 240], [56, 189, 248], [52, 211, 153], [251, 191, 36], [244, 114, 182],
+  ];
+  for (let i = 0; i < frameCount; i++) {
+    const [r, g, b] = palette[i % palette.length];
+    // Graphic Control Extension: delay 20 (200 ms)
+    push(0x21, 0xf9, 4, 0x04, 20, 0, 0, 0);
+    // Image Descriptor (4x4, LCT of 2 colors)
+    push(0x2c, 0, 0, 0, 0, 4, 0, 4, 0, 0x80);
+    // Local Color Table (2 colors: dark bg, bright accent)
+    push(18, 20, 34, r, g, b);
+    // LZW min code size = 2, clear(4) + 16 pixels (alternating bg/accent) + eoi(5)
+    // Simple 2-bit uncompressed-ish stream: 16 identical pixels of index 1 -> LZW codes: 4, 1, 6, 7, 8, 9, 1, 5
+    const idx = i % 2 === 0 ? 1 : 0;
+    // Actually encode 4x4 = 16 pixels all of color `1` (each frame changes the LCT color!)
+    // Min code size 2 -> clear=4, eoi=5. 16 pixels of `1`:
+    // bit stream (LSB first, 3-bit codes): 4 (100), 1 (001), 6 (110), 7 (111), 8 (000 + next 4-bit)...
+    // Even simpler: clear(4) before every 4 pixels so code width stays 3 bits!
+    // 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 5 (21 codes * 3 bits = 63 bits = 8 bytes)
+    void idx;
+    const codes = [4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 5];
+    const lzw: number[] = [];
+    let acc = 0;
+    let bits = 0;
+    for (const code of codes) {
+      acc |= code << bits;
+      bits += 3;
+      while (bits >= 8) {
+        lzw.push(acc & 0xff);
+        acc >>= 8;
+        bits -= 8;
+      }
+    }
+    if (bits > 0) lzw.push(acc & 0xff);
+    push(2, lzw.length, ...lzw, 0);
+  }
+  push(0x3b);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
+  }
+  return `data:image/gif;base64,${btoa(binary)}`;
+}
+
 export function installTauriMock() {
   mockWindows('main');
   const handle = async (cmd: string, payload: unknown): Promise<unknown> => {
@@ -360,8 +412,12 @@ export function installTauriMock() {
         return 0;
       case 'fetch_image_base64':
         // A browser can't download cross-origin images for a canvas; return a
-        // generated 128 × 128 gradient instead.
+        // generated 128 × 128 gradient (or an animated GIF for `.gif` URLs).
         await delay(200);
+        if (String(args.url ?? '').toLowerCase().includes('.gif')) {
+          const frames = String(args.url).toLowerCase().includes('long') ? 75 : 8;
+          return mockAnimatedGifDataUrl(frames);
+        }
         return mockImageDataUrl();
       case 'set_local_token':
         if (args.token == null) localTokens.delete(args.ipAddress as string);
@@ -399,6 +455,12 @@ export function installTauriMock() {
           kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
         });
         return null;
+      case 'upload_animated_image':
+        await delay(300);
+        setScreen(args.ipAddress as string, args.screenIndex as number, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return { total_frames: 10, sent_frames: 10, truncated: false };
       case 'send_live_screen':
         await delay(200);
         setScreen(args.ipAddress as string, args.screenIndex as number, {
