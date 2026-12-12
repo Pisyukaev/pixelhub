@@ -1,5 +1,6 @@
 import type { Dota2Game } from '../types/dota2';
 import type { ScreenConfig, TextElement } from '../types/screen';
+import { drawHeroVitalsTracks, loadHeroPortraitGif } from './dota2HeroAnimation';
 import { loadScreenImage, SCREEN_SIZE, type ScreenPainter } from './screenRender';
 
 /**
@@ -20,6 +21,8 @@ import { loadScreenImage, SCREEN_SIZE, type ScreenPainter } from './screenRender
 export interface GameScreen {
   config: ScreenConfig;
   paint: ScreenPainter;
+  /** Optional animated GIF background (`data:image/gif;base64,...`); `null` falls back to `paint`. */
+  animatedBackground?: () => Promise<string | null>;
   /** Changes when the background must be re-sent. */
   signature: string;
 }
@@ -31,7 +34,9 @@ const COLORS = {
   gold: '#FFD34D',
   goldDim: '#E3BE63',
   hp: '#5BE36B',
+  hpBar: '#228B36',
   mana: '#58A8FF',
+  manaBar: '#1E66C8',
   kills: '#5BE36B',
   deaths: '#FF5A5A',
   assists: '#58A8FF',
@@ -162,18 +167,23 @@ function heroScreen(game: Dota2Game, heroName: string, screenIndex: number): Gam
     ctx.fillRect(0, 84, SCREEN_SIZE, SCREEN_SIZE - 84);
     ctx.shadowColor = 'rgba(0,0,0,0.9)';
     ctx.shadowBlur = 3;
-    label(ctx, heroName.toUpperCase(), 6, 66, '#FFFFFF', 12, 'left');
+    label(ctx, heroName.toUpperCase(), 6, 64, '#FFFFFF', 12, 'left');
+    ctx.shadowBlur = 0;
+    drawHeroVitalsTracks(ctx);
   };
   return {
     paint,
+    animatedBackground: game.hero ? () => loadHeroPortraitGif(game.hero, heroName) : undefined,
     signature: `hero:${game.hero}`,
     config: {
       screenIndex,
       textIds: [],
       texts: [
-        live(1, '{dota_state}', 6, 82, COLORS.gold),
-        live(2, 'HP {dota_hp}/{dota_max_hp}', 6, 97, COLORS.hp),
-        live(3, 'MP {dota_mana}/{dota_max_mana}', 6, 112, COLORS.mana),
+        live(1, '{dota_state}', 6, 80, COLORS.gold),
+        live(2, '{dota_hp_bar}', 6, 95, COLORS.hpBar),
+        live(3, '{dota_hp}/{dota_max_hp}', 30, 95, '#FFFFFF'),
+        live(4, '{dota_mana_bar}', 6, 112, COLORS.manaBar),
+        live(5, '{dota_mana}/{dota_max_mana}', 36, 112, '#FFFFFF'),
       ],
     },
   };

@@ -31,7 +31,7 @@ import {
   type Dota2WidgetId,
 } from '../utils/dota2Screens';
 import { parseDeviceIp } from '../utils/device';
-import { renderScreen } from '../utils/screenRender';
+import { renderScreen, type RenderedScreen } from '../utils/screenRender';
 
 const { t } = useI18n();
 const route = useRoute();
@@ -133,7 +133,7 @@ async function toggleDeviceScreens() {
 }
 
 // Preview: the current match, or a sample one.
-const previews = ref<(string | null)[]>([]);
+const previews = ref<(RenderedScreen | null)[]>([]);
 let renderSeq = 0;
 
 async function renderPreviews() {
@@ -143,11 +143,38 @@ async function renderPreviews() {
   const heroName = values?.dota_hero ?? SAMPLE_HERO_NAME;
   const screens = buildDota2Screens(game, heroName, layout.value);
   const rendered = await Promise.all(
-    [0, 1, 2, 3, 4].map((i) => {
+    [0, 1, 2, 3, 4].map(async (i) => {
       const screen = screens.find((s) => s.config.screenIndex === i);
-      return screen
-        ? renderScreen(screen.config, { paint: screen.paint, values }).then((r) => r.dataUrl)
-        : Promise.resolve(null);
+      if (!screen) return null;
+      if (!screen.animatedBackground) {
+        return renderScreen(screen.config, { paint: screen.paint, values });
+      }
+      const gifPromise = screen.animatedBackground();
+      const quick = await Promise.race([
+        gifPromise,
+        new Promise<undefined>((r) => window.setTimeout(() => r(undefined), 50)),
+      ]);
+      if (quick) {
+        return renderScreen(screen.config, {
+          paint: screen.paint,
+          values,
+          animatedBackground: () => Promise.resolve(quick),
+        });
+      }
+      const still = await renderScreen(screen.config, { paint: screen.paint, values });
+      void gifPromise.then(async (gif) => {
+        if (!gif || seq !== renderSeq) return;
+        const animated = await renderScreen(screen.config, {
+          paint: screen.paint,
+          values,
+          animatedBackground: () => Promise.resolve(gif),
+        });
+        if (seq !== renderSeq) return;
+        const next = [...previews.value];
+        next[i] = animated;
+        previews.value = next;
+      });
+      return still;
     }),
   );
   if (seq === renderSeq) previews.value = rendered;
@@ -228,8 +255,12 @@ onUnmounted(() => window.clearInterval(setupTimer));
         <div class="preview-strip">
           <figure v-for="i in 5" :key="i" class="preview">
             <div class="lcd">
-              <img v-if="previews[i - 1]" :src="previews[i - 1]!" :alt="t('games.screenN', { n: i })"
-                draggable="false" />
+              <template v-if="previews[i - 1]">
+                <img v-if="previews[i - 1]!.animatedGifUrl" :src="previews[i - 1]!.animatedGifUrl!"
+                  :alt="t('games.screenN', { n: i })" class="lcd-layer" draggable="false" />
+                <img v-if="previews[i - 1]!.dataUrl" :src="previews[i - 1]!.dataUrl"
+                  :alt="t('games.screenN', { n: i })" class="lcd-layer" draggable="false" />
+              </template>
               <div v-else-if="previews.length && !layout[i - 1]" class="lcd-kept">
                 {{ t('games.keptHint') }}
               </div>
@@ -301,6 +332,7 @@ onUnmounted(() => window.clearInterval(setupTimer));
 }
 
 .lcd {
+  position: relative;
   aspect-ratio: 1;
   border-radius: 10px;
   overflow: hidden;
@@ -308,7 +340,9 @@ onUnmounted(() => window.clearInterval(setupTimer));
   box-shadow: 0 0 0 4px var(--app-screen-bezel), 0 8px 20px rgba(0, 0, 0, 0.2);
 }
 
-.lcd img {
+.lcd-layer {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;

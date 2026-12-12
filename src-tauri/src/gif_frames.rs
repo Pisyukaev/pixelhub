@@ -55,6 +55,33 @@ pub fn is_gif(bytes: &[u8]) -> bool {
     image::guess_format(bytes).ok() == Some(ImageFormat::Gif)
 }
 
+/// True if `bytes` is already a valid `size × size` animated GIF within `MAX_GIF_FRAMES`,
+/// so it can be served as-is without re-quantizing when there is no text overlay.
+pub fn is_ready_animated_gif(bytes: &[u8], size: u32) -> bool {
+    if bytes.len() < 10 || !is_gif(bytes) {
+        return false;
+    }
+    let width = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+    let height = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    if width != size || height != size {
+        return false;
+    }
+    let Ok(decoder) = GifDecoder::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let mut count = 0usize;
+    for frame in decoder.into_frames() {
+        if frame.is_err() {
+            return false;
+        }
+        count += 1;
+        if count > MAX_GIF_FRAMES {
+            return false;
+        }
+    }
+    count > 1
+}
+
 /// Decodes an optional base64 transparent PNG text overlay and resizes it to `size × size`.
 pub fn decode_overlay(data: Option<&str>, size: u32) -> Result<Option<RgbaImage>, String> {
     let Some(data) = data.filter(|s| !s.trim().is_empty()) else {
@@ -257,6 +284,10 @@ mod tests {
         let anim = decode_gif_frames(&gif, None, 128).unwrap();
         let encoded = encode_animated_gif(&anim.frames).unwrap();
         assert_eq!(&encoded[..6], b"GIF89a");
+        assert!(is_ready_animated_gif(&encoded, 128));
+        assert!(!is_ready_animated_gif(&gif, 128)); // 16x16 != 128x128
+        let single = make_gif(128, 128, &[[255, 0, 0, 255]], 100);
+        assert!(!is_ready_animated_gif(&single, 128)); // only 1 frame
         let redecoded = decode_gif_frames(&encoded, None, 128).unwrap();
         assert_eq!(redecoded.frames.len(), 2);
         assert_eq!(redecoded.frames[0].rgba.dimensions(), (128, 128));

@@ -523,6 +523,12 @@ export function installTauriMock() {
         await delay(300);
         dotaConfigInstalled = true;
         return `${(args.dotaPath as string | null) ?? 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta'}\\game\\dota\\cfg\\gamestate_integration\\gamestate_integration_divoom_monitor.cfg`;
+      case 'get_cached_hero_gif':
+        return null;
+      case 'fetch_dota2_hero_video':
+        throw new Error('Hero video is not mocked in browser dev mode');
+      case 'encode_dota2_hero_gif':
+        return (Array.isArray(args.frames) && typeof args.frames[0] === 'string') ? args.frames[0] : '';
       case 'get_live_screen_idle':
         return [0, 0, null, 0, 0];
       case 'select_lcd_clock':
