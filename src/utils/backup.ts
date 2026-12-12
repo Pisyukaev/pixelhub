@@ -21,6 +21,7 @@ const APP_KEYS = ['known_devices', 'device_ips', 'divoom-monitor-theme', 'app_lo
 /** Per-device keys: the prefix plus the device's IP (or route id for screens). */
 const DEVICE_PREFIXES = {
   screens: 'screen_configs_',
+  profiles: 'screen_profiles_',
   pcMonitor: 'pc_monitor_',
   games: 'dota2_',
   lcdIndependence: 'lcd_independence_',
@@ -82,18 +83,30 @@ function currentStorage(withTokens: boolean): Record<string, string> {
   return storage;
 }
 
-/** Stored pictures the screen configs in `storage` use. */
+/** Stored pictures the screen configs and profiles in `storage` use. */
 function storedImages(storage: Record<string, string>): string[] {
   const names = new Set<string>();
+  const collectFromConfigs = (configs: ScreenConfigs | undefined) => {
+    for (const config of Object.values(configs ?? {})) {
+      if (config && typeof config === 'object' && config.image?.type === 'stored') names.add(config.image.source);
+    }
+  };
   for (const [key, value] of Object.entries(storage)) {
-    if (!key.startsWith(DEVICE_PREFIXES.screens)) continue;
-    try {
-      const configs: ScreenConfigs = JSON.parse(value);
-      for (const config of Object.values(configs ?? {})) {
-        if (config && typeof config === 'object' && config.image?.type === 'stored') names.add(config.image.source);
+    if (key.startsWith(DEVICE_PREFIXES.screens)) {
+      try {
+        collectFromConfigs(JSON.parse(value) as ScreenConfigs);
+      } catch {
+        // A broken config is kept as it is; it has no pictures to add.
       }
-    } catch {
-      // A broken config is kept as it is; it has no pictures to add.
+    } else if (key.startsWith(DEVICE_PREFIXES.profiles)) {
+      try {
+        const store = JSON.parse(value) as { profiles?: { screens?: ScreenConfigs }[] };
+        for (const profile of store?.profiles ?? []) {
+          collectFromConfigs(profile?.screens);
+        }
+      } catch {
+        // Same: ignore broken profile JSON.
+      }
     }
   }
   return [...names];

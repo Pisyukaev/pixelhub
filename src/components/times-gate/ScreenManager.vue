@@ -5,10 +5,12 @@ import { ElMessage } from 'element-plus';
 import { Promotion } from '@element-plus/icons-vue';
 import ScreenEditor from './ScreenEditor.vue';
 import ScreenPreview from './ScreenPreview.vue';
+import ScreenProfilesBar from './ScreenProfilesBar.vue';
 import { TEXT_IDS } from '../../constants';
 import { normalizeConfig, sendConfigsToDevice } from '../../utils/screenRender';
 import { pruneStoredImages } from '../../utils/screenImages';
 import { useDeviceScreensNow } from '../../composables/useDeviceScreensNow';
+import { screensRevision, syncActiveProfileScreens } from '../../composables/useScreenProfiles';
 import type { ScreenConfig, ScreenConfigs } from '../../types/screen';
 
 const SCREEN_COUNT = 5;
@@ -69,6 +71,7 @@ function handleConfigUpdate(screenIndex: number, config: ScreenConfig) {
   const imageChanged = screenConfigs.value[screenIndex]?.image?.source !== config.image?.source;
   screenConfigs.value[screenIndex] = config;
   saveConfigs();
+  syncActiveProfileScreens(props.deviceIp, screenConfigs.value);
   // The copy of a replaced or removed picture is deleted if no screen uses it.
   if (imageChanged) pruneStoredImages();
 }
@@ -88,10 +91,13 @@ async function handleSendAllToDevice() {
 
 onBeforeMount(loadConfigs);
 watch(() => props.deviceId, loadConfigs);
+watch(screensRevision, loadConfigs);
 </script>
 
 <template>
   <div class="screen-manager">
+    <ScreenProfilesBar :device-ip="deviceIp" />
+
     <section class="app-card">
       <div class="app-card-header">
         <div>
@@ -125,7 +131,7 @@ watch(() => props.deviceId, loadConfigs);
       </div>
     </section>
 
-    <ScreenEditor :key="`${deviceId}-${activeScreen}`" :config="configOf(activeScreen)" :device-ip="deviceIp"
+    <ScreenEditor :key="`${deviceId}-${activeScreen}-${screensRevision}`" :config="configOf(activeScreen)" :device-ip="deviceIp"
       :device-tile="tiles[activeScreen]" @update:config="(config) => handleConfigUpdate(activeScreen, config)" />
   </div>
 </template>

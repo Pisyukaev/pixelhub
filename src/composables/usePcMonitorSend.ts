@@ -253,6 +253,36 @@ export async function reactivatePcMonitor(deviceIp: string): Promise<void> {
 }
 
 /**
+ * Turns PC Monitor on or off for `deviceIp`, keeping its saved disk selection
+ * and optionally switching its screen index. Used when switching screen profiles (#40).
+ */
+export async function setPcMonitorEnabled(
+  deviceIp: string,
+  enabled: boolean,
+  lcdIndex?: number | null,
+): Promise<void> {
+  const existing = loadPcMonitorSettings(deviceIp);
+  const next: PcMonitorSettings = {
+    lcdIndex: typeof lcdIndex === 'number' ? lcdIndex : (existing?.lcdIndex ?? 0),
+    enabled,
+    ...(existing?.disk ? { disk: existing.disk } : {}),
+  };
+  savePcMonitorSettings(deviceIp, next);
+
+  if (!enabled) {
+    await stopPcMonitorLoop(deviceIp);
+    return;
+  }
+
+  if (isPcMonitorPaused(deviceIp)) return;
+  if (await activateWithRetry(deviceIp, next.lcdIndex)) {
+    if (!isPcMonitorPaused(deviceIp) && loadPcMonitorSettings(deviceIp)?.enabled) {
+      await startPcMonitorLoop(deviceIp, next.lcdIndex);
+    }
+  }
+}
+
+/**
  * The device moved from `from` to `to` (its settings already did): stops the
  * loop for the old IP and starts it for the new one, if enabled.
  */

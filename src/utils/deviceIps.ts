@@ -11,6 +11,7 @@ const REGISTRY_KEY = 'device_ips';
 /** Keys that end in the device IP. `screen_configs_` uses the URL-encoded IP (the same for IPv4). */
 const IP_KEY_PREFIXES = [
   'screen_configs_',
+  'screen_profiles_',
   'pc_monitor_',
   'local_token_',
   'dota2_',

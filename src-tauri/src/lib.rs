@@ -11,6 +11,7 @@ mod live_screen;
 mod models;
 mod pc_monitor;
 mod power_schedule;
+mod profile_hotkeys;
 mod screen_state;
 mod system_metrics;
 mod tray;
@@ -79,6 +80,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -124,6 +126,8 @@ pub fn run() {
             app_settings::set_close_to_tray,
             app_settings::get_close_to_tray,
             tray::set_tray_labels,
+            tray::set_tray_profiles,
+            profile_hotkeys::sync_profile_hotkeys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

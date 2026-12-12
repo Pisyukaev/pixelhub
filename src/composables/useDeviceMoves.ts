@@ -8,6 +8,7 @@ import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
 import { forgetDota2Device } from './useDota2';
 import { movePcMonitor } from './usePcMonitorSend';
+import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
 
 /**
  * Scans for devices and follows IP changes (utils/deviceIps.ts): settings are
@@ -25,6 +26,10 @@ export async function scanDevicesFollowingIps(options: { resendScreens: boolean 
   const moves = followDeviceIps(devices);
   rememberScannedDevices(devices);
   for (const move of moves) await applyMove(move, options.resendScreens);
+  if (moves.length > 0) {
+    void syncTrayProfiles();
+    void syncAllProfileHotkeys();
+  }
   if (options.resendScreens) {
     const moved = new Set(moves.map((m) => m.to));
     for (const device of firstSeen) {
