@@ -293,18 +293,34 @@ pub fn lcd_array_for(screen_index: u32) -> [u8; LCD_COUNT] {
     lcd_array
 }
 
-/// Single-frame `Draw/SendHttpGif`. `jpeg_base64` is the base64 of a JPEG file.
-pub fn send_http_gif(screen_index: u32, pic_id: u32, width: u32, jpeg_base64: &str) -> Value {
+/// One frame of `Draw/SendHttpGif`. `pic_num` is the total frame count,
+/// `pic_offset` is `0..pic_num`, `pic_speed_ms` is the frame delay in ms, and
+/// `jpeg_base64` is the base64 of a JPEG file. All frames of an animation share
+/// the same `pic_id`.
+pub fn send_http_gif_frame(
+    screen_index: u32,
+    pic_id: u32,
+    width: u32,
+    pic_num: u32,
+    pic_offset: u32,
+    pic_speed_ms: u32,
+    jpeg_base64: &str,
+) -> Value {
     json!({
         "Command": "Draw/SendHttpGif",
         "LcdArray": lcd_array_for(screen_index),
-        "PicNum": 1,
+        "PicNum": pic_num,
         "PicWidth": width,
-        "PicOffset": 0,
+        "PicOffset": pic_offset,
         "PicID": pic_id,
-        "PicSpeed": 1000,
+        "PicSpeed": pic_speed_ms,
         "PicData": jpeg_base64
     })
+}
+
+/// Single-frame `Draw/SendHttpGif`. `jpeg_base64` is the base64 of a JPEG file.
+pub fn send_http_gif(screen_index: u32, pic_id: u32, width: u32, jpeg_base64: &str) -> Value {
+    send_http_gif_frame(screen_index, pic_id, width, 1, 0, 1000, jpeg_base64)
 }
 
 // Static screen text is drawn into the image on the PC (frontend canvas) and
@@ -743,6 +759,24 @@ mod tests {
         );
         // Documented key is "LcdArray"; the old "LCDArray" spelling must not come back.
         assert!(payload.get("LCDArray").is_none());
+    }
+
+    #[test]
+    fn send_http_gif_frame_carries_sequence_fields() {
+        let payload = send_http_gif_frame(4, 2002, 128, 12, 5, 80, "Rk9P");
+        assert_eq!(
+            payload,
+            json!({
+                "Command": "Draw/SendHttpGif",
+                "LcdArray": [0, 0, 0, 0, 1],
+                "PicNum": 12,
+                "PicWidth": 128,
+                "PicOffset": 5,
+                "PicID": 2002,
+                "PicSpeed": 80,
+                "PicData": "Rk9P"
+            })
+        );
     }
 
     #[test]

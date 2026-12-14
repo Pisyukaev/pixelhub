@@ -24,8 +24,8 @@ use crate::live_screen::{self, ShownText};
 const SCREEN_COUNT: u32 = 5;
 
 enum Shown {
-    /// JPEG exactly as sent.
-    Image(Vec<u8>),
+    /// Picture as sent (`image/jpeg` for static frames, `image/gif` for animations).
+    Image { mime: &'static str, bytes: Vec<u8> },
     /// Background and texts are kept by `live_screen`.
     Live,
     Dial {
@@ -67,7 +67,11 @@ fn set(ip_address: &str, screen_index: u32, shown: Shown) {
 }
 
 pub fn set_image(ip_address: &str, screen_index: u32, jpeg: Vec<u8>) {
-    set(ip_address, screen_index, Shown::Image(jpeg));
+    set(ip_address, screen_index, Shown::Image { mime: "image/jpeg", bytes: jpeg });
+}
+
+pub fn set_gif(ip_address: &str, screen_index: u32, gif: Vec<u8>) {
+    set(ip_address, screen_index, Shown::Image { mime: "image/gif", bytes: gif });
 }
 
 pub fn set_live(ip_address: &str, screen_index: u32) {
@@ -157,8 +161,8 @@ pub async fn get_device_screens(ip_address: String) -> Vec<Option<DeviceScreen>>
             .map(|i| {
                 let entry = state.get(&(ip_address.clone(), i))?;
                 Some(match &entry.shown {
-                    Shown::Image(jpeg) => Pending::Ready(DeviceScreen {
-                        image: Some(data_url("image/jpeg", jpeg)),
+                    Shown::Image { mime, bytes } => Pending::Ready(DeviceScreen {
+                        image: Some(data_url(mime, bytes)),
                         ..DeviceScreen::new("image", entry)
                     }),
                     Shown::Live => Pending::Live(DeviceScreen::new("live", entry)),
