@@ -1,17 +1,22 @@
+import type { AmbientLight } from '../utils/ambientLight';
 import type { ScreenConfigs } from './screen';
+
+export type ScreenSlotMode = 'dial' | 'custom' | 'pcMonitor';
 
 export interface ScreenProfile {
   id: string;
   name: string;
   screens: ScreenConfigs;
+  /** Screen index (0–4) showing PC Monitor, or null if PC Monitor is off in this profile. */
+  pcMonitorScreen?: number | null;
   /** Optional brightness (0–100); null/undefined = leave unchanged. */
   brightness?: number | null;
-  /** Optional PC Monitor on/off; null/undefined = leave unchanged. */
-  pcMonitorEnabled?: boolean | null;
-  /** Screen index (0–4) for PC Monitor when `pcMonitorEnabled === true`; null/undefined = keep current. */
-  pcMonitorScreen?: number | null;
+  /** Optional RGB ambient light; null/undefined = leave unchanged. */
+  ambientLight?: AmbientLight | null;
   /** Optional global hotkey string (e.g. "Ctrl+Alt+1"); null/undefined = none. */
   hotkey?: string | null;
+  /** @deprecated Legacy field from early prototype; normalized into `pcMonitorScreen`. */
+  pcMonitorEnabled?: boolean | null;
 }
 
 export interface DeviceProfileStore {

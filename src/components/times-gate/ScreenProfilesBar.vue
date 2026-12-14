@@ -5,7 +5,6 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus, Edit, Delete, Check, Sunny, Odometer } from '@element-plus/icons-vue';
 
 import ProfileDialog from './ProfileDialog.vue';
-import { loadPcMonitorSettings } from '../../composables/usePcMonitorSend';
 import {
   applyProfile,
   createProfile,
@@ -17,6 +16,7 @@ import {
   updateProfile,
 } from '../../composables/useScreenProfiles';
 import type { ScreenProfile } from '../../types/profile';
+import { effectUsesColor, type AmbientLight } from '../../utils/ambientLight';
 
 const props = defineProps<{
   deviceIp: string;
@@ -35,14 +35,6 @@ const activeProfile = computed(() =>
   store.value.profiles.find((p) => p.id === store.value.activeId) ?? null,
 );
 
-const defaultPcScreenIndex = computed(() => loadPcMonitorSettings(props.deviceIp)?.lcdIndex ?? 0);
-
-function pcBadgeText(profile: ScreenProfile): string {
-  if (profile.pcMonitorEnabled === false) return t('profiles.pcOffShort');
-  const screen = (typeof profile.pcMonitorScreen === 'number' ? profile.pcMonitorScreen : defaultPcScreenIndex.value) + 1;
-  return t('profiles.pcOnScreenShort', { n: screen });
-}
-
 const deviceHotkeyErrors = computed(() =>
   hotkeyErrors.value.filter((e) => e.device_ip === props.deviceIp),
 );
@@ -60,20 +52,22 @@ function openEdit(profile: ScreenProfile) {
   dialogVisible.value = true;
 }
 
+function ambientDotColor(light: AmbientLight): string | null {
+  if (!light.on) return null;
+  return effectUsesColor(light.effect) ? light.color : 'linear-gradient(135deg, #f472b6, #60a5fa, #34d399)';
+}
+
 function handleDialogSave(payload: {
   name: string;
-  copyCurrentScreens: boolean;
   brightness: number | null;
-  pcMonitorEnabled: boolean | null;
-  pcMonitorScreen: number | null;
+  ambientLight: AmbientLight | null;
   hotkey: string | null;
 }) {
   if (editingProfile.value) {
     updateProfile(props.deviceIp, editingProfile.value.id, {
       name: payload.name,
       brightness: payload.brightness,
-      pcMonitorEnabled: payload.pcMonitorEnabled,
-      pcMonitorScreen: payload.pcMonitorScreen,
+      ambientLight: payload.ambientLight,
       hotkey: payload.hotkey,
     });
     ElMessage.success(t('profiles.updated', { name: payload.name }));
@@ -147,16 +141,29 @@ async function handleDelete(profile: ScreenProfile) {
             </span>
 
             <div
-              v-if="profile.brightness != null || profile.pcMonitorEnabled != null || profile.hotkey"
+              v-if="
+                profile.pcMonitorScreen != null ||
+                profile.brightness != null ||
+                profile.ambientLight != null ||
+                profile.hotkey
+              "
               class="profile-meta"
             >
+              <span v-if="profile.pcMonitorScreen != null" class="meta-badge">
+                <el-icon><Odometer /></el-icon>
+                {{ t('profiles.pcOnScreenShort', { n: profile.pcMonitorScreen + 1 }) }}
+              </span>
               <span v-if="profile.brightness != null" class="meta-badge">
                 <el-icon><Sunny /></el-icon>
                 {{ profile.brightness }}%
               </span>
-              <span v-if="profile.pcMonitorEnabled != null" class="meta-badge">
-                <el-icon><Odometer /></el-icon>
-                {{ pcBadgeText(profile) }}
+              <span v-if="profile.ambientLight" class="meta-badge">
+                <span
+                  v-if="ambientDotColor(profile.ambientLight)"
+                  class="rgb-dot"
+                  :style="{ background: ambientDotColor(profile.ambientLight)! }"
+                />
+                {{ profile.ambientLight.on ? t('profiles.rgbOnShort') : t('profiles.rgbOffShort') }}
               </span>
               <kbd v-if="profile.hotkey" class="hotkey-kbd">{{ profile.hotkey }}</kbd>
             </div>
@@ -276,7 +283,14 @@ async function handleDelete(profile: ScreenProfile) {
 .meta-badge {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+}
+
+.rgb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
 .hotkey-kbd {

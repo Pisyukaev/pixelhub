@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Close, Odometer, Picture } from '@element-plus/icons-vue';
+import { Close } from '@element-plus/icons-vue';
+import { invoke } from '@tauri-apps/api/core';
 
-import { loadPcMonitorSettings } from '../../composables/usePcMonitorSend';
-import { readCurrentScreenConfigs } from '../../composables/useScreenProfiles';
 import type { ScreenProfile } from '../../types/profile';
-import type { ScreenConfigs } from '../../types/screen';
-
-const SCREEN_COUNT = 5;
+import {
+  AMBIENT_EFFECTS,
+  DEFAULT_AMBIENT_LIGHT,
+  effectUsesColor,
+  getAmbientLight,
+  type AmbientLight,
+} from '../../utils/ambientLight';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -20,10 +23,8 @@ const emit = defineEmits<{
   'update:modelValue': [visible: boolean];
   save: [payload: {
     name: string;
-    copyCurrentScreens: boolean;
     brightness: number | null;
-    pcMonitorEnabled: boolean | null;
-    pcMonitorScreen: number | null;
+    ambientLight: AmbientLight | null;
     hotkey: string | null;
   }];
 }>();
@@ -33,72 +34,93 @@ const { t } = useI18n();
 const isEditing = computed(() => props.profile !== null);
 
 const name = ref('');
-const screenSource = ref<'current' | 'empty'>('current');
-const changeBrightness = ref(false);
+const includeBrightness = ref(false);
 const brightness = ref(70);
-const pcMonitorMode = ref<'keep' | 'on' | 'off'>('keep');
-const pcMonitorScreen = ref(0);
+const liveBrightness = ref<number | null>(null);
+const includeAmbientLight = ref(false);
+const savedAmbientLight = ref<AmbientLight | null>(null);
+const currentAmbientLight = ref<AmbientLight | null>(null);
 const hotkey = ref('');
 const hotkeyNeedsModifier = ref(false);
-const currentScreensSnapshot = ref<ScreenConfigs>({});
 
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
 });
 
-const screenOptions = computed(() =>
-  Array.from({ length: SCREEN_COUNT }, (_, i) => ({
-    value: i,
-    label: t('screenManager.screenN', { n: i + 1 }),
-  })),
-);
+function ambientSummary(light: AmbientLight | null): string {
+  if (!light) return t('profiles.ambientNone');
+  if (!light.on) return t('profiles.ambientOff');
+  const eff = AMBIENT_EFFECTS[light.effect];
+  const effectLabel = eff ? t(`ambientLight.effects.${eff.name}`) : `#${light.effect}`;
+  return `${effectLabel} · ${light.brightness}%`;
+}
 
-/** The 5 screens that this profile will hold (for the mini-summary strip). */
-const previewScreens = computed(() => {
-  const source: ScreenConfigs = props.profile
-    ? props.profile.screens
-    : screenSource.value === 'current'
-      ? currentScreensSnapshot.value
-      : {};
-  return Array.from({ length: SCREEN_COUNT }, (_, i) => {
-    const cfg = source[i];
-    const hasContent = !!(cfg && (cfg.image || (cfg.texts && cfg.texts.length > 0)));
-    const isPcMonitor = pcMonitorMode.value === 'on' && pcMonitorScreen.value === i;
-    return { index: i, hasContent, isPcMonitor };
-  });
-});
+function ambientSwatchColor(light: AmbientLight | null): string | null {
+  if (!light || !light.on) return null;
+  return effectUsesColor(light.effect) ? light.color : null;
+}
 
 watch(
   () => [props.modelValue, props.profile, props.deviceIp] as const,
-  ([open, profile, ip]) => {
+  async ([open, profile, ip]) => {
     if (!open) return;
     hotkeyNeedsModifier.value = false;
-    currentScreensSnapshot.value = readCurrentScreenConfigs(ip);
-    const savedPc = loadPcMonitorSettings(ip);
-    const defaultPcScreen = savedPc?.lcdIndex ?? 0;
+    currentAmbientLight.value = getAmbientLight(ip);
+    liveBrightness.value = null;
 
     if (profile) {
       name.value = profile.name;
-      screenSource.value = 'current';
-      changeBrightness.value = typeof profile.brightness === 'number';
+      includeBrightness.value = typeof profile.brightness === 'number';
       brightness.value = typeof profile.brightness === 'number' ? profile.brightness : 70;
-      pcMonitorMode.value =
-        profile.pcMonitorEnabled === true ? 'on' : profile.pcMonitorEnabled === false ? 'off' : 'keep';
-      pcMonitorScreen.value = typeof profile.pcMonitorScreen === 'number' ? profile.pcMonitorScreen : defaultPcScreen;
+      includeAmbientLight.value = !!profile.ambientLight;
+      savedAmbientLight.value = profile.ambientLight
+        ? { ...profile.ambientLight }
+        : currentAmbientLight.value
+          ? { ...currentAmbientLight.value }
+          : { ...DEFAULT_AMBIENT_LIGHT };
       hotkey.value = profile.hotkey ?? '';
     } else {
       name.value = '';
-      screenSource.value = 'current';
-      changeBrightness.value = false;
+      includeBrightness.value = false;
       brightness.value = 70;
-      pcMonitorMode.value = 'keep';
-      pcMonitorScreen.value = defaultPcScreen;
+      includeAmbientLight.value = false;
+      savedAmbientLight.value = currentAmbientLight.value
+        ? { ...currentAmbientLight.value }
+        : { ...DEFAULT_AMBIENT_LIGHT };
       hotkey.value = '';
+    }
+
+    // Best-effort read of the device's current brightness so "Current"
+    // pre-fills the real value when LocalToken is set.
+    if (ip) {
+      try {
+        const info = await invoke<{ brightness?: number }>('get_device_info', { ipAddress: ip });
+        if (typeof info?.brightness === 'number') {
+          liveBrightness.value = info.brightness;
+          if (!profile && !includeBrightness.value) {
+            brightness.value = info.brightness;
+          }
+        }
+      } catch {
+        // Without a LocalToken or when offline, keep the default slider value.
+      }
     }
   },
   { immediate: true },
 );
+
+function captureCurrentBrightness() {
+  if (liveBrightness.value === null) return;
+  brightness.value = liveBrightness.value;
+  includeBrightness.value = true;
+}
+
+function captureCurrentAmbient() {
+  if (!currentAmbientLight.value) return;
+  savedAmbientLight.value = { ...currentAmbientLight.value };
+  includeAmbientLight.value = true;
+}
 
 const MODIFIER_CODES = new Set([
   'ControlLeft', 'ControlRight',
@@ -188,10 +210,8 @@ function handleSave() {
   if (!canSave.value) return;
   emit('save', {
     name: name.value.trim(),
-    copyCurrentScreens: screenSource.value === 'current',
-    brightness: changeBrightness.value ? brightness.value : null,
-    pcMonitorEnabled: pcMonitorMode.value === 'on' ? true : pcMonitorMode.value === 'off' ? false : null,
-    pcMonitorScreen: pcMonitorMode.value === 'on' ? pcMonitorScreen.value : null,
+    brightness: includeBrightness.value ? brightness.value : null,
+    ambientLight: includeAmbientLight.value && savedAmbientLight.value ? { ...savedAmbientLight.value } : null,
     hotkey: hotkey.value.trim() || null,
   });
   visible.value = false;
@@ -202,7 +222,7 @@ function handleSave() {
   <el-dialog
     v-model="visible"
     :title="isEditing ? t('profiles.editTitle') : t('profiles.createTitle')"
-    width="500px"
+    width="460px"
     align-center
     destroy-on-close
   >
@@ -217,51 +237,12 @@ function handleSave() {
           autofocus
           @keyup.enter="handleSave"
         />
+        <div v-if="!isEditing" class="field-hint app-muted">
+          {{ t('profiles.screensHowItWorks') }}
+        </div>
       </div>
 
-      <!-- 2. Screens in this profile -->
-      <div class="section-box">
-        <div class="section-head">
-          <span class="field-label">{{ t('profiles.screensSection') }}</span>
-          <el-segmented
-            v-if="!isEditing"
-            v-model="screenSource"
-            size="small"
-            :options="[
-              { label: t('profiles.screensCopy'), value: 'current' },
-              { label: t('profiles.screensEmpty'), value: 'empty' },
-            ]"
-          />
-        </div>
-
-        <div class="mini-screens">
-          <div
-            v-for="slot in previewScreens"
-            :key="slot.index"
-            class="mini-slot"
-            :class="{ filled: slot.hasContent, pc: slot.isPcMonitor }"
-          >
-            <span class="mini-slot-num">{{ slot.index + 1 }}</span>
-            <span class="mini-slot-state">
-              <template v-if="slot.isPcMonitor">
-                <el-icon><Odometer /></el-icon>
-                PC
-              </template>
-              <template v-else-if="slot.hasContent">
-                <el-icon><Picture /></el-icon>
-                {{ t('profiles.slotCustom') }}
-              </template>
-              <template v-else>
-                {{ t('profiles.slotDial') }}
-              </template>
-            </span>
-          </div>
-        </div>
-
-        <div class="field-hint app-muted">{{ t('profiles.screensHowItWorks') }}</div>
-      </div>
-
-      <!-- 3. Optional device actions on switch -->
+      <!-- 2. Optional device settings (brightness & RGB ambient light) -->
       <div class="section-box">
         <div class="section-title">{{ t('profiles.extraSection') }}</div>
 
@@ -270,12 +251,23 @@ function handleSave() {
             <div>
               <div class="field-label">{{ t('profiles.brightnessLabel') }}</div>
               <div class="field-hint app-muted">
-                {{ changeBrightness ? t('profiles.brightnessSetHint') : t('profiles.brightnessKeepHint') }}
+                {{ includeBrightness ? t('profiles.brightnessSetHint') : t('profiles.brightnessKeepHint') }}
               </div>
             </div>
-            <el-switch v-model="changeBrightness" />
+            <div class="field-row-controls">
+              <el-button
+                v-if="includeBrightness && liveBrightness !== null && liveBrightness !== brightness"
+                size="small"
+                text
+                type="primary"
+                @click="captureCurrentBrightness"
+              >
+                {{ t('profiles.useCurrent', { value: `${liveBrightness}%` }) }}
+              </el-button>
+              <el-switch v-model="includeBrightness" />
+            </div>
           </div>
-          <div v-if="changeBrightness" class="slider-row">
+          <div v-if="includeBrightness" class="slider-row">
             <el-slider v-model="brightness" :min="0" :max="100" />
             <span class="slider-value app-mono">{{ brightness }}%</span>
           </div>
@@ -284,35 +276,42 @@ function handleSave() {
         <div class="divider" />
 
         <div class="field">
-          <div>
-            <div class="field-label">{{ t('profiles.pcMonitorLabel') }}</div>
-            <div class="field-hint app-muted">{{ t('profiles.pcMonitorDesc') }}</div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">{{ t('profiles.ambientLabel') }}</div>
+              <div class="field-hint app-muted">
+                {{ includeAmbientLight ? t('profiles.ambientSetHint') : t('profiles.ambientKeepHint') }}
+              </div>
+            </div>
+            <el-switch v-model="includeAmbientLight" :disabled="!currentAmbientLight && !props.profile?.ambientLight" />
           </div>
 
-          <el-segmented
-            v-model="pcMonitorMode"
-            :options="[
-              { label: t('profiles.pcMonitorKeep'), value: 'keep' },
-              { label: t('profiles.pcMonitorOn'), value: 'on' },
-              { label: t('profiles.pcMonitorOff'), value: 'off' },
-            ]"
-          />
-
-          <div v-if="pcMonitorMode === 'on'" class="pc-screen-row">
-            <span class="pc-screen-label">{{ t('profiles.pcMonitorScreenLabel') }}</span>
-            <el-select v-model="pcMonitorScreen" size="small" class="pc-screen-select">
-              <el-option
-                v-for="opt in screenOptions"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
+          <div v-if="includeAmbientLight && savedAmbientLight" class="ambient-summary-row">
+            <span class="ambient-pill">
+              <span
+                v-if="ambientSwatchColor(savedAmbientLight)"
+                class="color-dot"
+                :style="{ background: ambientSwatchColor(savedAmbientLight)! }"
               />
-            </el-select>
+              {{ ambientSummary(savedAmbientLight) }}
+            </span>
+            <el-button
+              v-if="currentAmbientLight"
+              size="small"
+              text
+              type="primary"
+              @click="captureCurrentAmbient"
+            >
+              {{ t('profiles.captureCurrentAmbient') }}
+            </el-button>
+          </div>
+          <div v-else-if="!currentAmbientLight && !props.profile?.ambientLight" class="field-hint app-muted">
+            {{ t('profiles.ambientNotConfigured') }}
           </div>
         </div>
       </div>
 
-      <!-- 4. Global hotkey -->
+      <!-- 3. Global hotkey -->
       <div class="field">
         <label class="field-label">{{ t('profiles.hotkeyLabel') }}</label>
         <div class="hotkey-row">
@@ -366,14 +365,6 @@ function handleSave() {
   background: var(--el-fill-color-lighter);
 }
 
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
 .section-title {
   font-size: 11.5px;
   font-weight: 600;
@@ -387,51 +378,6 @@ function handleSave() {
   background: var(--el-border-color-lighter);
 }
 
-.mini-screens {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-}
-
-.mini-slot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  padding: 6px 4px;
-  border-radius: 6px;
-  border: 1px dashed var(--el-border-color);
-  background: var(--el-bg-color);
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-}
-
-.mini-slot.filled {
-  border-style: solid;
-  border-color: var(--el-color-primary-light-5);
-  color: var(--el-text-color-primary);
-}
-
-.mini-slot.pc {
-  border-style: solid;
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-}
-
-.mini-slot-num {
-  font-weight: 600;
-  font-size: 11.5px;
-}
-
-.mini-slot-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -443,6 +389,13 @@ function handleSave() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.field-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .field-label {
@@ -465,7 +418,7 @@ function handleSave() {
 .slider-row {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 0 4px;
 }
 
@@ -480,21 +433,31 @@ function handleSave() {
   color: var(--el-text-color-secondary);
 }
 
-.pc-screen-row {
+.ambient-summary-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-top: 2px;
+  gap: 8px;
 }
 
-.pc-screen-label {
+.ambient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-light);
   font-size: 12.5px;
   color: var(--el-text-color-regular);
 }
 
-.pc-screen-select {
-  width: 150px;
+.color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex-shrink: 0;
 }
 
 .hotkey-row {

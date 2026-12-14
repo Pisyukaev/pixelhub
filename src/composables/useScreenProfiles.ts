@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 import { setTrayProfiles, syncProfileHotkeys } from '../api/common';
@@ -16,14 +17,16 @@ import type {
 } from '../types/profile';
 import type { ScreenConfig, ScreenConfigs } from '../types/screen';
 import { selectedIndependence } from '../types/system';
+import { setAmbientLight, type AmbientLight } from '../utils/ambientLight';
 import { loadKnownDevices } from '../utils/knownDevices';
 import { pruneStoredImages } from '../utils/screenImages';
 import { normalizeConfig, sendConfigsToDevice } from '../utils/screenRender';
-import { setPcMonitorEnabled } from './usePcMonitorSend';
+import { loadPcMonitorSettings, setPcMonitorEnabled } from './usePcMonitorSend';
 
 /**
- * Per-device screen profiles (#40): five screen configs plus optional
- * brightness, PC Monitor on/off, and a global hotkey.
+ * Per-device screen profiles / scenes (#40): five screen slots (each is either
+ * a custom screen, PC Monitor, or the device's built-in dial), plus optional
+ * brightness, RGB ambient light, and a global hotkey.
  *
  * Stored in `localStorage` under `screen_profiles_<ip>`. Activating a profile
  * copies its screens into `screen_configs_<encodeURIComponent(ip)>` so startup
@@ -48,40 +51,41 @@ function emptyConfig(screenIndex: number): ScreenConfig {
   return { screenIndex, texts: [], textIds: TEXT_IDS };
 }
 
-function hasCustomContent(config: ScreenConfig | undefined): boolean {
+export function hasCustomContent(config: ScreenConfig | undefined): boolean {
   return !!config && (!!config.image || (config.texts && config.texts.length > 0));
 }
 
-/**
- * Restores the device's native dials on screens that are empty in `screens`,
- * clearing any previously uploaded custom images both on the Times Gate and in
- * `screen_state.rs`. Uses the same toggle-and-restore trick as `useDota2.ts`.
- */
-async function restoreDialsForEmptyScreens(ip: string, screens: ScreenConfigs): Promise<void> {
-  const emptyIndices: number[] = [];
-  for (let i = 0; i < SCREEN_COUNT; i++) {
-    if (!hasCustomContent(screens[i])) emptyIndices.push(i);
-  }
-  if (emptyIndices.length === 0) return;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Restores the device's native dials for the given screen indices, clearing
+ * previously uploaded custom images without flooding the Times Gate.
+ *
+ * Verified on a Times Gate: toggling ONE screen to another dial and back makes
+ * the device redraw its native dials on all screens, whereas sending a burst
+ * of `SetClockSelectId` commands across multiple screens can reboot it. So we
+ * toggle only a single screen (with a brief pause between the two commands)
+ * and clear our in-memory `screen_state` for all restored indices.
+ */
+export async function restoreDialsForScreens(ip: string, screenIndices: number[]): Promise<void> {
+  if (screenIndices.length === 0) return;
   try {
     const info = await getLcdInfo(ip);
     const independence = selectedIndependence(info);
     if (!independence) return;
     const clocks = independence.lcd_list.map((lcd) => lcd.lcd_clock_id);
-    let redrawn = false;
-    for (const i of emptyIndices) {
-      const clockId = clocks[i];
-      if (!clockId) continue;
-      if (!redrawn) {
-        const other = clocks.find((c) => c && c !== clockId) ?? PC_MONITOR_CLOCK_ID;
-        await selectLcdClock(ip, info.device_id, independence.lcd_independence, i, other);
-        redrawn = true;
-      }
-      await selectLcdClock(ip, info.device_id, independence.lcd_independence, i, clockId);
+    const pivot = screenIndices.find((i) => !!clocks[i]);
+    if (pivot !== undefined) {
+      const clockId = clocks[pivot];
+      const other = clocks.find((c) => c && c !== clockId) ?? PC_MONITOR_CLOCK_ID;
+      await selectLcdClock(ip, info.device_id, independence.lcd_independence, pivot, other);
+      await sleep(350);
+      await selectLcdClock(ip, info.device_id, independence.lcd_independence, pivot, clockId);
+      await sleep(250);
     }
+    await invoke('clear_device_screens', { ipAddress: ip, screens: screenIndices });
   } catch (err) {
-    console.error(`[Profiles] Failed to restore dials for empty screens on ${ip}:`, err);
+    console.error(`[Profiles] Failed to restore dials on ${ip}:`, err);
   }
 }
 
@@ -92,6 +96,22 @@ function normalizeScreens(raw: ScreenConfigs | null | undefined): ScreenConfigs 
     result[i] = cfg ? normalizeConfig({ ...cfg, screenIndex: i }) : emptyConfig(i);
   }
   return result;
+}
+
+function normalizeProfile(raw: ScreenProfile): ScreenProfile {
+  let pcMonitorScreen: number | null | undefined = raw.pcMonitorScreen;
+  if (pcMonitorScreen === undefined && raw.pcMonitorEnabled !== undefined) {
+    pcMonitorScreen = raw.pcMonitorEnabled === true ? 0 : raw.pcMonitorEnabled === false ? null : undefined;
+  }
+  return {
+    id: raw.id,
+    name: raw.name,
+    screens: normalizeScreens(raw.screens),
+    pcMonitorScreen: pcMonitorScreen ?? null,
+    brightness: typeof raw.brightness === 'number' ? raw.brightness : null,
+    ambientLight: raw.ambientLight ? { ...raw.ambientLight } : null,
+    hotkey: raw.hotkey?.trim() || null,
+  };
 }
 
 function cloneScreens(configs: ScreenConfigs): ScreenConfigs {
@@ -125,10 +145,7 @@ export function loadDeviceProfiles(ip: string): DeviceProfileStore {
     const profiles = Array.isArray(parsed?.profiles)
       ? parsed.profiles
           .filter((p): p is ScreenProfile => !!p && typeof p.id === 'string' && typeof p.name === 'string')
-          .map((p) => ({
-            ...p,
-            screens: normalizeScreens(p.screens),
-          }))
+          .map(normalizeProfile)
       : [];
     const activeId =
       typeof parsed?.activeId === 'string' && profiles.some((p) => p.id === parsed.activeId)
@@ -157,18 +174,15 @@ function saveStoreAndSync(ip: string, store: DeviceProfileStore): void {
 
 export interface CreateProfileInput {
   name: string;
-  copyCurrentScreens: boolean;
   brightness?: number | null;
-  pcMonitorEnabled?: boolean | null;
-  pcMonitorScreen?: number | null;
+  ambientLight?: AmbientLight | null;
   hotkey?: string | null;
 }
 
 export interface UpdateProfilePatch {
   name?: string;
   brightness?: number | null;
-  pcMonitorEnabled?: boolean | null;
-  pcMonitorScreen?: number | null;
+  ambientLight?: AmbientLight | null;
   hotkey?: string | null;
 }
 
@@ -181,15 +195,18 @@ function generateId(): string {
 
 export function createProfile(ip: string, input: CreateProfileInput): ScreenProfile {
   const store = loadDeviceProfiles(ip);
-  const prevScreens = readCurrentScreenConfigs(ip);
-  const screens = input.copyCurrentScreens ? cloneScreens(prevScreens) : normalizeScreens(null);
+  const currentScreens = readCurrentScreenConfigs(ip);
+  const currentPc = loadPcMonitorSettings(ip);
+  const screens = cloneScreens(currentScreens);
+  const pcMonitorScreen = currentPc?.enabled ? currentPc.lcdIndex : null;
+
   const profile: ScreenProfile = {
     id: generateId(),
     name: input.name.trim(),
     screens,
-    brightness: input.brightness ?? null,
-    pcMonitorEnabled: input.pcMonitorEnabled ?? null,
-    pcMonitorScreen: input.pcMonitorEnabled === true ? (input.pcMonitorScreen ?? null) : null,
+    pcMonitorScreen,
+    brightness: typeof input.brightness === 'number' ? input.brightness : null,
+    ambientLight: input.ambientLight ? { ...input.ambientLight } : null,
     hotkey: input.hotkey?.trim() || null,
   };
   store.profiles.push(profile);
@@ -197,14 +214,6 @@ export function createProfile(ip: string, input: CreateProfileInput): ScreenProf
   writeCurrentScreenConfigs(ip, cloneScreens(screens));
   screensRevision.value++;
   saveStoreAndSync(ip, store);
-
-  if (
-    !input.copyCurrentScreens &&
-    !localStorage.getItem(`dota2_restore_${ip}`) &&
-    Array.from({ length: SCREEN_COUNT }, (_, i) => hasCustomContent(prevScreens[i])).some(Boolean)
-  ) {
-    void restoreDialsForEmptyScreens(ip, screens);
-  }
 
   return profile;
 }
@@ -215,13 +224,7 @@ export function updateProfile(ip: string, profileId: string, patch: UpdateProfil
   if (!target) return;
   if (patch.name !== undefined) target.name = patch.name.trim();
   if (patch.brightness !== undefined) target.brightness = patch.brightness;
-  if (patch.pcMonitorEnabled !== undefined) {
-    target.pcMonitorEnabled = patch.pcMonitorEnabled;
-    if (patch.pcMonitorEnabled !== true) target.pcMonitorScreen = null;
-  }
-  if (patch.pcMonitorScreen !== undefined) {
-    target.pcMonitorScreen = target.pcMonitorEnabled === true ? patch.pcMonitorScreen : null;
-  }
+  if (patch.ambientLight !== undefined) target.ambientLight = patch.ambientLight ? { ...patch.ambientLight } : null;
   if (patch.hotkey !== undefined) target.hotkey = patch.hotkey?.trim() || null;
   saveStoreAndSync(ip, store);
 }
@@ -252,8 +255,22 @@ export function syncActiveProfileScreens(ip: string, screens: ScreenConfigs): vo
 }
 
 /**
+ * Keeps the active profile's PC Monitor screen in sync when the user assigns
+ * a screen to PC Monitor (or toggles it on the PC Monitor tab).
+ */
+export function syncActiveProfilePcMonitor(ip: string, screenIndex: number | null): void {
+  const store = loadDeviceProfiles(ip);
+  if (!store.activeId) return;
+  const active = store.profiles.find((p) => p.id === store.activeId);
+  if (!active || active.pcMonitorScreen === screenIndex) return;
+  active.pcMonitorScreen = screenIndex;
+  writeStore(ip, store);
+}
+
+/**
  * Activates `profileId` on `ip`: updates `screen_configs_<id>`, sends the five
- * screens to the device, and applies optional brightness and PC Monitor state.
+ * screens (restoring native dials for empty slots), applies PC Monitor slot,
+ * and optionally sets brightness and RGB ambient light.
  */
 export async function applyProfile(ip: string, profileId: string): Promise<boolean> {
   const store = loadDeviceProfiles(ip);
@@ -264,10 +281,19 @@ export async function applyProfile(ip: string, profileId: string): Promise<boole
   let ok = true;
   try {
     const prevScreens = readCurrentScreenConfigs(ip);
-    const needsDialRestore = Array.from(
-      { length: SCREEN_COUNT },
-      (_, i) => hasCustomContent(prevScreens[i]) && !hasCustomContent(profile.screens[i]),
-    ).some(Boolean);
+    // Only screens that previously had custom content and are now plain device
+    // dials (neither custom nor PC Monitor) need a dial redraw; a screen getting
+    // PC Monitor will already receive `SetClockSelectId(625)` below.
+    const clearedToDialIndices: number[] = [];
+    for (let i = 0; i < SCREEN_COUNT; i++) {
+      if (
+        hasCustomContent(prevScreens[i]) &&
+        !hasCustomContent(profile.screens[i]) &&
+        profile.pcMonitorScreen !== i
+      ) {
+        clearedToDialIndices.push(i);
+      }
+    }
 
     store.activeId = profile.id;
     writeStore(ip, store);
@@ -278,9 +304,28 @@ export async function applyProfile(ip: string, profileId: string): Promise<boole
     // If Dota 2 game screens are currently active on this device, keep the new
     // profile saved so it restores when the match ends without fighting GSI.
     if (!localStorage.getItem(`dota2_restore_${ip}`)) {
-      if (needsDialRestore) {
-        await restoreDialsForEmptyScreens(ip, profile.screens);
+      if (clearedToDialIndices.length > 0) {
+        await restoreDialsForScreens(ip, clearedToDialIndices);
       }
+      if (typeof profile.pcMonitorScreen === 'number') {
+        try {
+          await setPcMonitorEnabled(ip, true, profile.pcMonitorScreen);
+        } catch (err) {
+          console.error(`[Profiles] Error enabling PC Monitor on ${ip}:`, err);
+          ok = false;
+        }
+      } else if (profile.pcMonitorScreen === null) {
+        const currentPc = loadPcMonitorSettings(ip);
+        if (currentPc?.enabled) {
+          try {
+            await setPcMonitorEnabled(ip, false);
+          } catch (err) {
+            console.error(`[Profiles] Error stopping PC Monitor on ${ip}:`, err);
+            ok = false;
+          }
+        }
+      }
+
       try {
         await sendConfigsToDevice(ip, profile.screens);
       } catch (err) {
@@ -298,11 +343,11 @@ export async function applyProfile(ip: string, profileId: string): Promise<boole
       }
     }
 
-    if (typeof profile.pcMonitorEnabled === 'boolean') {
+    if (profile.ambientLight) {
       try {
-        await setPcMonitorEnabled(ip, profile.pcMonitorEnabled, profile.pcMonitorScreen);
+        await setAmbientLight(ip, profile.ambientLight);
       } catch (err) {
-        console.error(`[Profiles] Error toggling PC Monitor on ${ip}:`, err);
+        console.error(`[Profiles] Error setting ambient light on ${ip}:`, err);
         ok = false;
       }
     }

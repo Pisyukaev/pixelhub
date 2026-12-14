@@ -117,6 +117,7 @@ pub fn run() {
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
             screen_state::get_device_screens,
+            screen_state::clear_device_screens,
             dial_preview::get_dial_previews,
             dota2::get_dota2_status,
             dota2::get_dota2_setup,

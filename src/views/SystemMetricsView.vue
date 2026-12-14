@@ -17,6 +17,7 @@ import {
   pcMonitorStatus,
   refreshPcMonitorStatus,
 } from '../composables/usePcMonitorSend';
+import { syncActiveProfilePcMonitor } from '../composables/useScreenProfiles';
 import {
   selectedIndependence,
   type DiskUsage,
@@ -209,6 +210,7 @@ function persistAndSync(enabled: boolean, lcdIndex: number) {
   if (!deviceIp.value) return;
 
   savePcMonitorSettings(deviceIp.value, { lcdIndex, enabled, disk: diskToSave(selectedDisk.value) });
+  syncActiveProfilePcMonitor(deviceIp.value, enabled ? lcdIndex : null);
 
   if (enabled) {
     void startPcMonitorLoop(deviceIp.value, lcdIndex);

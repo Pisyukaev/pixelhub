@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onBeforeMount, watch, toRef } from 'vue';
+import { computed, ref, onBeforeMount, watch, toRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import { Promotion } from '@element-plus/icons-vue';
@@ -8,9 +8,21 @@ import ScreenPreview from './ScreenPreview.vue';
 import ScreenProfilesBar from './ScreenProfilesBar.vue';
 import { TEXT_IDS } from '../../constants';
 import { normalizeConfig, sendConfigsToDevice } from '../../utils/screenRender';
+import { renderPcMonitorPreview } from '../../utils/deviceScreenRender';
 import { pruneStoredImages } from '../../utils/screenImages';
 import { useDeviceScreensNow } from '../../composables/useDeviceScreensNow';
-import { screensRevision, syncActiveProfileScreens } from '../../composables/useScreenProfiles';
+import {
+  loadPcMonitorSettings,
+  pcMonitorRevision,
+  setPcMonitorEnabled,
+} from '../../composables/usePcMonitorSend';
+import {
+  restoreDialsForScreens,
+  screensRevision,
+  syncActiveProfilePcMonitor,
+  syncActiveProfileScreens,
+} from '../../composables/useScreenProfiles';
+import type { ScreenSlotMode } from '../../types/profile';
 import type { ScreenConfig, ScreenConfigs } from '../../types/screen';
 
 const SCREEN_COUNT = 5;
@@ -25,6 +37,35 @@ const props = defineProps<{
 const activeScreen = ref(0);
 const screenConfigs = ref<ScreenConfigs>({});
 const isSending = ref(false);
+const isSwitchingMode = ref(false);
+/** Lets an empty slot stay in "Custom screen" editor mode before an image/text is added. */
+const editingCustomScreen = ref<number | null>(null);
+
+const pcMonitorScreen = computed<number | null>(() => {
+  void pcMonitorRevision.value;
+  const saved = loadPcMonitorSettings(props.deviceIp);
+  return saved?.enabled ? saved.lcdIndex : null;
+});
+
+function slotModeOf(i: number): ScreenSlotMode {
+  if (pcMonitorScreen.value === i) return 'pcMonitor';
+  if (!isEmptyConfig(configOf(i)) || editingCustomScreen.value === i) return 'custom';
+  return 'dial';
+}
+
+function stripCaptionOf(i: number): string | undefined {
+  if (pcMonitorScreen.value === i) return t('device.tabs.pcMonitor');
+  return isEmptyConfig(configOf(i)) ? tiles.value[i]?.caption : t('screenManager.ownContent');
+}
+
+const fallbackPcMonitorPicture = renderPcMonitorPreview();
+
+function stripPictureOf(i: number): string | null {
+  if (pcMonitorScreen.value === i) {
+    return tiles.value[i]?.picture || fallbackPcMonitorPicture;
+  }
+  return tiles.value[i]?.picture ?? null;
+}
 
 // What the device shows now (composables/useDeviceScreensNow.ts), drawn on
 // screens that have nothing of their own here.
@@ -76,6 +117,50 @@ function handleConfigUpdate(screenIndex: number, config: ScreenConfig) {
   if (imageChanged) pruneStoredImages();
 }
 
+async function handleSlotModeChange(screenIndex: number, mode: ScreenSlotMode) {
+  if (isSwitchingMode.value || slotModeOf(screenIndex) === mode) return;
+  isSwitchingMode.value = true;
+  try {
+    if (mode === 'dial') {
+      editingCustomScreen.value = null;
+      const hadCustom = !isEmptyConfig(configOf(screenIndex));
+      if (hadCustom) {
+        const hadImage = !!screenConfigs.value[screenIndex]?.image;
+        screenConfigs.value[screenIndex] = emptyConfig(screenIndex);
+        saveConfigs();
+        syncActiveProfileScreens(props.deviceIp, screenConfigs.value);
+        if (hadImage) void pruneStoredImages();
+      }
+      if (pcMonitorScreen.value === screenIndex) {
+        await setPcMonitorEnabled(props.deviceIp, false);
+        syncActiveProfilePcMonitor(props.deviceIp, null);
+      }
+      if (hadCustom) {
+        await restoreDialsForScreens(props.deviceIp, [screenIndex]);
+      }
+    } else if (mode === 'custom') {
+      if (pcMonitorScreen.value === screenIndex) {
+        await setPcMonitorEnabled(props.deviceIp, false);
+        syncActiveProfilePcMonitor(props.deviceIp, null);
+      }
+      editingCustomScreen.value = screenIndex;
+    } else if (mode === 'pcMonitor') {
+      editingCustomScreen.value = null;
+      if (!isEmptyConfig(configOf(screenIndex))) {
+        const hadImage = !!screenConfigs.value[screenIndex]?.image;
+        screenConfigs.value[screenIndex] = emptyConfig(screenIndex);
+        saveConfigs();
+        syncActiveProfileScreens(props.deviceIp, screenConfigs.value);
+        if (hadImage) void pruneStoredImages();
+      }
+      await setPcMonitorEnabled(props.deviceIp, true, screenIndex);
+      syncActiveProfilePcMonitor(props.deviceIp, screenIndex);
+    }
+  } finally {
+    isSwitchingMode.value = false;
+  }
+}
+
 async function handleSendAllToDevice() {
   isSending.value = true;
   try {
@@ -90,8 +175,17 @@ async function handleSendAllToDevice() {
 }
 
 onBeforeMount(loadConfigs);
-watch(() => props.deviceId, loadConfigs);
-watch(screensRevision, loadConfigs);
+watch(() => props.deviceId, () => {
+  editingCustomScreen.value = null;
+  loadConfigs();
+});
+watch(screensRevision, () => {
+  editingCustomScreen.value = null;
+  loadConfigs();
+});
+watch(activeScreen, () => {
+  editingCustomScreen.value = null;
+});
 </script>
 
 <template>
@@ -120,19 +214,34 @@ watch(screensRevision, loadConfigs);
           <button v-for="i in SCREEN_COUNT" :key="i" class="strip-screen" :class="{ active: activeScreen === i - 1 }"
             role="tab" :aria-selected="activeScreen === i - 1" @click="activeScreen = i - 1">
             <span class="strip-preview">
-              <ScreenPreview :config="configOf(i - 1)" :scale="88" compact :device-picture="tiles[i - 1]?.picture" />
+              <ScreenPreview
+                :config="configOf(i - 1)"
+                :scale="88"
+                compact
+                :device-picture="stripPictureOf(i - 1)"
+                :device-picture-dimmed="pcMonitorScreen !== i - 1"
+              />
             </span>
             <span class="strip-label">{{ t('screenManager.screenN', { n: i }) }}</span>
-            <span class="strip-caption" :title="tiles[i - 1]?.caption">
-              {{ isEmptyConfig(configOf(i - 1)) ? tiles[i - 1]?.caption : t('screenManager.ownContent') }}
+            <span class="strip-caption" :title="stripCaptionOf(i - 1)">
+              {{ stripCaptionOf(i - 1) }}
             </span>
           </button>
         </div>
       </div>
     </section>
 
-    <ScreenEditor :key="`${deviceId}-${activeScreen}-${screensRevision}`" :config="configOf(activeScreen)" :device-ip="deviceIp"
-      :device-tile="tiles[activeScreen]" @update:config="(config) => handleConfigUpdate(activeScreen, config)" />
+    <ScreenEditor
+      :key="`${deviceId}-${activeScreen}-${screensRevision}`"
+      :config="configOf(activeScreen)"
+      :device-id="deviceId"
+      :device-ip="deviceIp"
+      :device-tile="tiles[activeScreen]"
+      :slot-mode="slotModeOf(activeScreen)"
+      :switching-mode="isSwitchingMode"
+      @update:config="(config) => handleConfigUpdate(activeScreen, config)"
+      @change:slot-mode="(mode) => handleSlotModeChange(activeScreen, mode)"
+    />
   </div>
 </template>
 

@@ -542,6 +542,8 @@ export function installTauriMock() {
       case 'set_tray_profiles':
         console.log('[mock] tray profiles', args.profiles);
         return null;
+      case 'clear_device_screens':
+        return null;
       case 'sync_profile_hotkeys':
         console.log('[mock] profile hotkeys', args.bindings);
         return [];
