@@ -229,6 +229,36 @@ export function updateProfile(ip: string, profileId: string, patch: UpdateProfil
   saveStoreAndSync(ip, store);
 }
 
+/**
+ * Applies only the device-wide settings (brightness and RGB ambient light) of
+ * `profileId` without re-uploading screens or restarting PC Monitor. Used when
+ * the active profile is edited or newly created.
+ */
+export async function applyProfileDeviceSettings(ip: string, profileId: string): Promise<boolean> {
+  const store = loadDeviceProfiles(ip);
+  const profile = store.profiles.find((p) => p.id === profileId);
+  if (!profile) return true;
+
+  let ok = true;
+  if (typeof profile.brightness === 'number') {
+    try {
+      await invokeCommand('set_brightness', { ipAddress: ip, value: profile.brightness });
+    } catch (err) {
+      console.error(`[Profiles] Error setting brightness on ${ip}:`, err);
+      ok = false;
+    }
+  }
+  if (profile.ambientLight) {
+    try {
+      await setAmbientLight(ip, profile.ambientLight);
+    } catch (err) {
+      console.error(`[Profiles] Error setting ambient light on ${ip}:`, err);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 export function deleteProfile(ip: string, profileId: string): void {
   const store = loadDeviceProfiles(ip);
   const nextProfiles = store.profiles.filter((p) => p.id !== profileId);

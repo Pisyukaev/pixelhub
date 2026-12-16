@@ -7,6 +7,7 @@ import { Plus, Edit, Delete, Check, Sunny, Odometer } from '@element-plus/icons-
 import ProfileDialog from './ProfileDialog.vue';
 import {
   applyProfile,
+  applyProfileDeviceSettings,
   createProfile,
   deleteProfile,
   hotkeyErrors,
@@ -57,23 +58,33 @@ function ambientDotColor(light: AmbientLight): string | null {
   return effectUsesColor(light.effect) ? light.color : 'linear-gradient(135deg, #f472b6, #60a5fa, #34d399)';
 }
 
-function handleDialogSave(payload: {
+async function handleDialogSave(payload: {
   name: string;
   brightness: number | null;
   ambientLight: AmbientLight | null;
   hotkey: string | null;
 }) {
   if (editingProfile.value) {
-    updateProfile(props.deviceIp, editingProfile.value.id, {
+    const editedId = editingProfile.value.id;
+    const isActive = store.value.activeId === editedId;
+    updateProfile(props.deviceIp, editedId, {
       name: payload.name,
       brightness: payload.brightness,
       ambientLight: payload.ambientLight,
       hotkey: payload.hotkey,
     });
-    ElMessage.success(t('profiles.updated', { name: payload.name }));
+    if (isActive) {
+      const ok = await applyProfileDeviceSettings(props.deviceIp, editedId);
+      if (ok) ElMessage.success(t('profiles.updated', { name: payload.name }));
+      else ElMessage.warning(t('profiles.switchPartial', { name: payload.name }));
+    } else {
+      ElMessage.success(t('profiles.updated', { name: payload.name }));
+    }
   } else {
-    createProfile(props.deviceIp, payload);
-    ElMessage.success(t('profiles.created', { name: payload.name }));
+    const created = createProfile(props.deviceIp, payload);
+    const ok = await applyProfileDeviceSettings(props.deviceIp, created.id);
+    if (ok) ElMessage.success(t('profiles.created', { name: payload.name }));
+    else ElMessage.warning(t('profiles.switchPartial', { name: payload.name }));
   }
 }
 

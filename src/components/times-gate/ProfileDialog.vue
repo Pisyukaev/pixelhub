@@ -256,10 +256,12 @@ function handleSave() {
             </div>
             <div class="field-row-controls">
               <el-button
-                v-if="includeBrightness && liveBrightness !== null && liveBrightness !== brightness"
+                v-if="includeBrightness && liveBrightness !== null"
                 size="small"
                 text
                 type="primary"
+                :class="{ 'is-hidden': liveBrightness === brightness }"
+                :tabindex="liveBrightness === brightness ? -1 : 0"
                 @click="captureCurrentBrightness"
               >
                 {{ t('profiles.useCurrent', { value: `${liveBrightness}%` }) }}
@@ -396,6 +398,11 @@ function handleSave() {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.field-row-controls .is-hidden {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .field-label {
