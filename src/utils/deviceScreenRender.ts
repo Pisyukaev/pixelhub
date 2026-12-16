@@ -60,27 +60,168 @@ async function renderLive(screen: DeviceScreen): Promise<string> {
   return canvas.toDataURL('image/png');
 }
 
-const PC_LABELS = ['CPU', 'GPU', 'CPU°', 'GPU°', 'RAM', 'HDD'];
+const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
-/** The values pushed to the PC Monitor dial; the dial's own artwork is the device's. */
-function renderPcMonitor(screen: DeviceScreen): string {
+/** Draws the Times Gate PC Monitor dial (`ClockId: 625`) matching the device's own layout. */
+export function renderPcMonitorPreview(values: string[] = []): string {
   const { canvas, ctx } = newCanvas();
+  const v = (i: number) => values[i] || '--';
+
+  // Header: monitor icon + "PC Monitor"
+  ctx.strokeStyle = '#8ad0e0';
+  ctx.fillStyle = '#8ad0e0';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(8, 5, 16, 11);
+  ctx.fillRect(14, 16, 4, 2);
+  ctx.fillRect(10, 18, 12, 2);
+
   ctx.textBaseline = 'middle';
-  ctx.font = 'bold 11px Verdana, sans-serif';
-  ctx.fillStyle = '#7c7cf0';
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 15px Verdana, sans-serif';
+  ctx.fillStyle = '#9ad8e6';
+  ctx.fillText('PC Monitor', 28, 12);
+
+  // Top divider
+  ctx.fillStyle = '#3b7384';
+  ctx.fillRect(4, 23, 120, 2);
+
+  // Subtle vertical center divider in the grid
+  ctx.fillStyle = '#18242c';
+  ctx.fillRect(63, 27, 1, 78);
+
+  // --- Top-left: CPU (cyan) ---
+  // CPU chip icon
+  ctx.strokeStyle = '#29b6f6';
+  ctx.fillStyle = '#29b6f6';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(11, 29, 10, 10);
+  ctx.fillRect(14, 32, 4, 4);
+  for (let p = 0; p < 3; p++) {
+    ctx.fillRect(12 + p * 3, 27, 1.5, 2);
+    ctx.fillRect(12 + p * 3, 39, 1.5, 2);
+    ctx.fillRect(9, 30 + p * 3, 2, 1.5);
+    ctx.fillRect(21, 30 + p * 3, 2, 1.5);
+  }
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#29b6f6';
+  ctx.textAlign = 'left';
+  ctx.fillText('CPU', 26, 34);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#2280ab';
+  ctx.fillText('USE', 6, 48);
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#38e8ff';
+  ctx.textAlign = 'right';
+  ctx.fillText(v(0), 60, 48);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#2280ab';
   ctx.textAlign = 'center';
-  ctx.fillText('PC MONITOR', SCREEN_SIZE / 2, 12);
-  PC_LABELS.forEach((label, i) => {
-    const y = 32 + i * 17;
-    ctx.font = '10px Verdana, sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.textAlign = 'left';
-    ctx.fillText(label, 10, y);
-    ctx.font = 'bold 11px Verdana, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'right';
-    ctx.fillText(screen.values[i] ?? '—', SCREEN_SIZE - 10, y);
-  });
+  ctx.fillText('TEMP', 33, 62);
+  ctx.font = 'bold 13px Verdana, sans-serif';
+  ctx.fillStyle = '#38e8ff';
+  ctx.fillText(v(2), 33, 75);
+
+  // --- Top-right: GPU (purple/violet) ---
+  // GPU card icon
+  ctx.strokeStyle = '#9074f0';
+  ctx.fillStyle = '#9074f0';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(68, 29, 16, 10);
+  ctx.fillRect(71, 32, 4, 4);
+  ctx.fillRect(77, 32, 4, 4);
+
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#9074f0';
+  ctx.textAlign = 'left';
+  ctx.fillText('GPU', 88, 34);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#7c5cc8';
+  ctx.fillText('USE', 67, 48);
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#d4a0ff';
+  ctx.textAlign = 'right';
+  ctx.fillText(v(1), 122, 48);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#7c5cc8';
+  ctx.textAlign = 'center';
+  ctx.fillText('TEMP', 95, 62);
+  ctx.font = 'bold 13px Verdana, sans-serif';
+  ctx.fillStyle = '#e090ff';
+  ctx.fillText(v(3), 95, 75);
+
+  // --- Bottom-left: RAM (gold/yellow) ---
+  // RAM stick icon
+  ctx.strokeStyle = '#c8b840';
+  ctx.fillStyle = '#c8b840';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(7, 87, 16, 6);
+  ctx.fillRect(9, 93, 3, 2);
+  ctx.fillRect(14, 93, 3, 2);
+  ctx.fillRect(19, 93, 3, 2);
+
+  ctx.font = 'bold 11px Verdana, sans-serif';
+  ctx.fillStyle = '#d0c044';
+  ctx.textAlign = 'left';
+  ctx.fillText('RAM', 27, 90);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#988c34';
+  ctx.fillText('USE', 6, 102);
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#f8e858';
+  ctx.textAlign = 'right';
+  ctx.fillText(v(4), 60, 102);
+
+  // --- Bottom-right: HDD (blue label + yellow value) ---
+  // Drive icon
+  ctx.strokeStyle = '#2d8cff';
+  ctx.fillStyle = '#2d8cff';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(68, 86, 13, 8);
+  ctx.fillRect(71, 89, 2, 2);
+  ctx.fillRect(75, 89, 3, 2);
+
+  ctx.font = 'bold 11px Verdana, sans-serif';
+  ctx.fillStyle = '#2d8cff';
+  ctx.textAlign = 'left';
+  ctx.fillText('DISK', 85, 90);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#2570cc';
+  ctx.fillText('HDD', 67, 102);
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#f8e858';
+  ctx.textAlign = 'right';
+  ctx.fillText(v(5), 122, 102);
+
+  // Bottom divider + clock/date bar
+  ctx.fillStyle = '#3b7384';
+  ctx.fillRect(4, 109, 120, 2);
+
+  const now = new Date();
+  const day = WEEKDAYS[now.getDay()];
+  const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const date = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#7ab8c8';
+  ctx.textAlign = 'left';
+  ctx.fillText(day, 6, 119);
+
+  ctx.font = 'bold 12px Verdana, sans-serif';
+  ctx.fillStyle = '#b8ecf8';
+  ctx.textAlign = 'center';
+  ctx.fillText(time, 64, 119);
+
+  ctx.font = 'bold 10px Verdana, sans-serif';
+  ctx.fillStyle = '#7ab8c8';
+  ctx.textAlign = 'right';
+  ctx.fillText(date, 122, 119);
+
   return canvas.toDataURL('image/png');
 }
 
@@ -92,6 +233,6 @@ export async function renderDeviceScreen(screen: DeviceScreen): Promise<string |
     case 'live':
       return renderLive(screen);
     case 'dial':
-      return screen.clock_id === PC_MONITOR_CLOCK_ID ? renderPcMonitor(screen) : null;
+      return screen.clock_id === PC_MONITOR_CLOCK_ID ? renderPcMonitorPreview(screen.values) : null;
   }
 }

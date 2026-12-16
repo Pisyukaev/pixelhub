@@ -193,6 +193,17 @@ pub async fn get_device_screens(ip_address: String) -> Vec<Option<DeviceScreen>>
     screens
 }
 
+/// Drops the remembered app-sent content for the given screen indices (e.g.
+/// after switching one dial forced the device to redraw all native dials).
+#[tauri::command]
+pub fn clear_device_screens(ip_address: String, screens: Vec<u32>) {
+    let mut state = lock(state());
+    for screen_index in screens {
+        live_screen::forget(&ip_address, screen_index);
+        state.remove(&(ip_address.clone(), screen_index));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,12 @@ import DeviceScreensNow from '../components/times-gate/DeviceScreensNow.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
 import { useDevices, isTimesGate } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
+import {
+  applyProfile,
+  loadDeviceProfiles,
+  profilesRevision,
+  switchingProfileIps,
+} from '../composables/useScreenProfiles';
 import { invokeCommand } from '../api/times-gate';
 import { parseDeviceIp } from '../utils/device';
 
@@ -28,6 +34,22 @@ const showScreens = computed(() => !hasScanned.value || !device.value || isTimes
 
 // The screen editor shows what is on the device in its own strip.
 const showScreensNow = computed(() => showScreens.value && route.name !== 'DisplaySettings');
+
+const profileStore = computed(() => {
+  void profilesRevision.value;
+  return deviceIp.value && showScreens.value ? loadDeviceProfiles(deviceIp.value) : { activeId: null, profiles: [] };
+});
+const isSwitchingProfile = computed(() => (deviceIp.value ? !!switchingProfileIps.value[deviceIp.value] : false));
+
+async function handleProfileSwitch(profileId: string) {
+  if (!deviceIp.value || !profileId) return;
+  const profile = profileStore.value.profiles.find((p) => p.id === profileId);
+  const ok = await applyProfile(deviceIp.value, profileId);
+  if (profile) {
+    if (ok) ElMessage.success(t('profiles.switched', { name: profile.name }));
+    else ElMessage.warning(t('profiles.switchPartial', { name: profile.name }));
+  }
+}
 
 const tabs = computed(() => [
   { key: 'common', label: t('device.tabs.control'), icon: Operation },
@@ -91,6 +113,22 @@ async function handleReboot() {
         </div>
       </div>
       <div class="hero-actions">
+        <el-select
+          v-if="profileStore.profiles.length > 0"
+          :model-value="profileStore.activeId ?? ''"
+          :placeholder="t('profiles.switcherPlaceholder')"
+          :loading="isSwitchingProfile"
+          :disabled="isSwitchingProfile"
+          class="profile-switcher"
+          @change="handleProfileSwitch"
+        >
+          <el-option
+            v-for="p in profileStore.profiles"
+            :key="p.id"
+            :label="p.name"
+            :value="p.id"
+          />
+        </el-select>
         <el-tooltip v-if="device?.remembered" :content="t('device.forgetHint')" placement="bottom">
           <el-button :icon="Delete" @click="handleForget">{{ t('device.forget') }}</el-button>
         </el-tooltip>
@@ -167,7 +205,12 @@ async function handleReboot() {
 
 .hero-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.profile-switcher {
+  width: 170px;
 }
 
 .tabs {

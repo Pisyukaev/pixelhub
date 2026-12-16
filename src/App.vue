@@ -9,6 +9,7 @@ import { sendConfigsToAllDevices } from './composables/useAutoSendConfig';
 import { startPcMonitorForAllDevices } from './composables/usePcMonitorSend';
 import { startDota2Watcher } from './composables/useDota2';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
+import { initProfileListeners, syncAllProfileHotkeys, syncTrayProfiles } from './composables/useScreenProfiles';
 import { syncLocalTokens } from './utils/localToken';
 import { syncPowerSchedules } from './utils/powerSchedule';
 import { prepareScreenImages } from './utils/screenImages';
@@ -16,7 +17,7 @@ import { prepareScreenImages } from './utils/screenImages';
 const { t, locale } = useI18n();
 
 // The tray menu is built in Rust with the fallback (Russian) labels.
-watch(locale, () => setTrayLabels(t('tray.show'), t('tray.quit')), { immediate: true });
+watch(locale, () => setTrayLabels(t('tray.show'), t('tray.quit'), t('tray.profiles')), { immediate: true });
 
 onMounted(async () => {
   // Copies pictures that older configs keep as file paths; removes unused copies.
@@ -28,6 +29,9 @@ onMounted(async () => {
   sendConfigsToAllDevices();
   startDota2Watcher();
   startDeviceStatusWatch();
+  void initProfileListeners();
+  void syncTrayProfiles();
+  void syncAllProfileHotkeys();
 });
 </script>
 

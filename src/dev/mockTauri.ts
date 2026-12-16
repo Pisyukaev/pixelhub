@@ -539,6 +539,18 @@ export function installTauriMock() {
         return null;
       case 'set_tray_labels':
         return null;
+      case 'set_tray_profiles':
+        console.log('[mock] tray profiles', args.profiles);
+        return null;
+      case 'clear_device_screens':
+        return null;
+      case 'sync_profile_hotkeys':
+        console.log('[mock] profile hotkeys', args.bindings);
+        return [];
+      case 'plugin:event|listen':
+        return 0;
+      case 'plugin:event|unlisten':
+        return null;
       case 'set_power_schedule':
         console.log('[mock] power schedule', args.ipAddress, args.schedule);
         return null;

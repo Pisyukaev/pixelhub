@@ -25,6 +25,8 @@ export interface PcMonitorSettings {
  * `refreshPcMonitorStatus`, which the PC Monitor page calls while shown.
  */
 export const pcMonitorStatus = ref<Record<string, PcMonitorStatus>>({});
+/** Bumped whenever `savePcMonitorSettings` writes to localStorage so views stay in sync. */
+export const pcMonitorRevision = ref(0);
 
 export async function refreshPcMonitorStatus(): Promise<void> {
   try {
@@ -42,6 +44,7 @@ export function savePcMonitorSettings(
     `${STORAGE_KEY_PREFIX}${deviceIp}`,
     JSON.stringify(settings)
   );
+  pcMonitorRevision.value++;
 }
 
 export function loadPcMonitorSettings(
@@ -248,6 +251,38 @@ export async function reactivatePcMonitor(deviceIp: string): Promise<void> {
   if (await activateWithRetry(deviceIp, settings.lcdIndex)) {
     if (!isPcMonitorPaused(deviceIp) && loadPcMonitorSettings(deviceIp)?.enabled) {
       await startPcMonitorLoop(deviceIp, settings.lcdIndex);
+    }
+  }
+}
+
+/**
+ * Turns PC Monitor on or off for `deviceIp`, keeping its saved disk selection
+ * and optionally switching its screen index. Used when switching screen profiles (#40).
+ */
+export async function setPcMonitorEnabled(
+  deviceIp: string,
+  enabled: boolean,
+  lcdIndex?: number | null,
+): Promise<void> {
+  const existing = loadPcMonitorSettings(deviceIp);
+  const next: PcMonitorSettings = {
+    lcdIndex: typeof lcdIndex === 'number' ? lcdIndex : (existing?.lcdIndex ?? 0),
+    enabled,
+    ...(existing?.disk ? { disk: existing.disk } : {}),
+  };
+  savePcMonitorSettings(deviceIp, next);
+
+  if (!enabled) {
+    await stopPcMonitorLoop(deviceIp);
+    return;
+  }
+
+  if (isPcMonitorPaused(deviceIp)) return;
+  if (await activateWithRetry(deviceIp, next.lcdIndex)) {
+    // Let the Times Gate finish loading the PC Monitor dial before pushing metrics.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (!isPcMonitorPaused(deviceIp) && loadPcMonitorSettings(deviceIp)?.enabled) {
+      await startPcMonitorLoop(deviceIp, next.lcdIndex);
     }
   }
 }

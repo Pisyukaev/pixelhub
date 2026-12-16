@@ -17,6 +17,8 @@ const props = defineProps<{
    * while this screen has nothing of its own; sending the screen replaces it.
    */
   devicePicture?: string | null;
+  /** Set to false when `devicePicture` is an active widget (like PC Monitor) rather than a background dial. */
+  devicePictureDimmed?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -200,8 +202,8 @@ onUnmounted(() => {
           draggable="false" />
         <img v-if="rendered" :src="rendered" alt="Screen preview" class="preview-image" draggable="false" />
       </template>
-      <img v-else-if="devicePicture" :src="devicePicture" alt="" class="preview-image device-picture"
-        draggable="false" />
+      <img v-else-if="devicePicture" :src="devicePicture" alt="" class="preview-image"
+        :class="{ 'device-picture': devicePictureDimmed !== false }" draggable="false" />
       <div v-else class="empty-background">
         <span v-if="!compact">128 × 128</span>
       </div>
