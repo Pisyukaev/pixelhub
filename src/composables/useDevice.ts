@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { invoke } from '@tauri-apps/api/core';
 import type { DivoomDevice, DeviceSettings } from '../types/device';
+import { parseDeviceIp } from '../utils/device';
 import { syncLocalTokens, TOKEN_REQUIRED_ERROR } from '../utils/localToken';
 
 /** Settings with every value unknown; controls still work (writes need no token). */
@@ -35,11 +36,11 @@ export function useDevice() {
     settingsError.value = null;
     tokenRequired.value = false;
     try {
-      const decodedId = decodeDeviceId(id);
-      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(decodedId)) {
+      const deviceIp = parseDeviceIp(id);
+      if (deviceIp) {
         await syncLocalTokens();
         const deviceInfo = await invoke<DeviceSettings>('get_device_info', {
-          ipAddress: decodedId,
+          ipAddress: deviceIp,
         });
         settings.value = deviceInfo;
         isLoadingSettings.value = false;

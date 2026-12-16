@@ -25,8 +25,36 @@ pub const LCD_COUNT: usize = 5;
 /// ClockId of the "PC Monitor" sub dial.
 pub const PC_MONITOR_CLOCK_ID: u64 = 625;
 
-pub fn device_post_url(ip: &str) -> String {
-    format!("http://{}/post", ip)
+pub const DEFAULT_DEVICE_PORT: u16 = 80;
+/// Some Times Gate firmware/models expose their local HTTP API on port 9000 at `/divoom_api`.
+pub const DIVOOM_API_PORT: u16 = 9000;
+
+/// Splits `"192.168.1.42:9000"` into `("192.168.1.42", Some(9000))` when a valid `1..=65535` port is present.
+pub fn split_host_port(address: &str) -> (&str, Option<u16>) {
+    if let Some((host, port_str)) = address.rsplit_once(':') {
+        if !host.is_empty() && !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return (host, Some(port));
+                }
+            }
+        }
+    }
+    (address, None)
+}
+
+/// Returns the bare host/IP part of a device address (`"192.168.1.42:9000"` -> `"192.168.1.42"`).
+pub fn device_host(address: &str) -> &str {
+    split_host_port(address).0
+}
+
+pub fn device_post_url(address: &str) -> String {
+    let (host, port) = split_host_port(address);
+    match port {
+        Some(DIVOOM_API_PORT) => format!("http://{}:{}/divoom_api", host, DIVOOM_API_PORT),
+        Some(DEFAULT_DEVICE_PORT) | None => format!("http://{}/post", host),
+        Some(port) => format!("http://{}:{}/post", host, port),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +704,23 @@ mod tests {
     #[test]
     fn device_url_matches_docs() {
         assert_eq!(device_post_url("10.0.0.5"), "http://10.0.0.5/post");
+        assert_eq!(device_post_url("10.0.0.5:80"), "http://10.0.0.5/post");
+        assert_eq!(device_post_url("10.0.0.5:9000"), "http://10.0.0.5:9000/divoom_api");
+        assert_eq!(device_post_url("10.0.0.5:8080"), "http://10.0.0.5:8080/post");
+        assert_eq!(device_post_url("10.0.0.5:0"), "http://10.0.0.5:0/post");
+        assert_eq!(device_post_url("10.0.0.5:abc"), "http://10.0.0.5:abc/post");
+    }
+
+    #[test]
+    fn splits_host_and_port() {
+        assert_eq!(split_host_port("10.0.0.5"), ("10.0.0.5", None));
+        assert_eq!(split_host_port("10.0.0.5:9000"), ("10.0.0.5", Some(9000)));
+        assert_eq!(split_host_port("10.0.0.5:80"), ("10.0.0.5", Some(80)));
+        assert_eq!(split_host_port("10.0.0.5:0"), ("10.0.0.5:0", None));
+        assert_eq!(split_host_port("10.0.0.5:abc"), ("10.0.0.5:abc", None));
+        assert_eq!(split_host_port(":9000"), (":9000", None));
+        assert_eq!(device_host("10.0.0.5:9000"), "10.0.0.5");
+        assert_eq!(device_host("10.0.0.5"), "10.0.0.5");
     }
 
     #[test]

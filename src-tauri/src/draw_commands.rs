@@ -323,9 +323,10 @@ pub(crate) async fn get_lcd_info_from(
 ) -> Result<LcdInfoResponse, String> {
     let devices = discover_devices_at(cloud_base_url).await?;
 
+    let host = proto::device_host(ip_address);
     let device_id = devices
         .iter()
-        .find(|d| d.ip_address.as_deref() == Some(ip_address))
+        .find(|d| d.ip_address.as_deref() == Some(host))
         .ok_or_else(|| format!("Device with IP {} not found", ip_address))?
         .device_id
         .ok_or("Device has no ID")?;
@@ -684,6 +685,37 @@ mod tests {
         assert_eq!(info.device_id, 300038420);
         assert_eq!(info.lcd_independence, 980);
         assert_eq!(info.independence_list.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_lcd_info_resolves_device_with_custom_port_by_host_ip() {
+        let cloud = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/Device/ReturnSameLANDevice"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "DeviceList": [
+                    { "DeviceName": "Gate", "DeviceId": 300038420, "DevicePrivateIP": "10.0.0.100", "Hardware": 400 }
+                ]
+            })))
+            .mount(&cloud)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/Channel/Get5LcdInfoV2"))
+            .and(body_json(json!({ "DeviceId": 300038420, "DeviceType": "LCD" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "ChannelType": 1,
+                "LcdIndependence": 980,
+                "LcdIndependenceList": [{ "LcdIndependence": 980, "LcdList": [] }]
+            })))
+            .expect(1)
+            .mount(&cloud)
+            .await;
+
+        let info = get_lcd_info_from(&cloud.uri(), "10.0.0.100:9000").await.unwrap();
+        assert_eq!(info.device_id, 300038420);
+        assert_eq!(info.lcd_independence, 980);
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
-//! HTTP transport to Divoom devices (`POST http://<ip>/post`) and the Divoom cloud.
+//! HTTP transport to Divoom devices (`POST http://<ip>/post`, or
+//! `POST http://<ip>:9000/divoom_api` for port 9000) and the Divoom cloud.
 //! Payload shapes live in `divoom_protocol.rs`.
 
 use std::collections::HashMap;
@@ -59,8 +60,17 @@ pub async fn send_command_with_timeout(
     command: &Value,
     timeout: Duration,
 ) -> Result<Value, String> {
+    send_command_to_url(&device_post_url(ip), ip, command, timeout).await
+}
+
+async fn send_command_to_url(
+    url: &str,
+    ip: &str,
+    command: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let response = client(timeout)?
-        .post(device_post_url(ip))
+        .post(url)
         .json(&with_local_token(command, local_token(ip)))
         .send()
         .await
@@ -164,6 +174,29 @@ pub(crate) mod tests {
 
         let result = send_command(&host(&server), &cmd).await.unwrap();
         assert_eq!(result["Brightness"], 42);
+    }
+
+    #[tokio::test]
+    async fn send_command_to_divoom_api_endpoint_includes_local_token() {
+        let server = MockServer::start().await;
+        let device_addr = format!("{}:9000", host(&server).split(':').next().unwrap());
+        let url = format!("{}/divoom_api", server.uri());
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .and(body_json(json!({ "Command": "Channel/GetAllConf", "LocalToken": 777 })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "error_code": 0, "Brightness": 55
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        set_local_token(&device_addr, Some(777));
+        let result = send_command_to_url(&url, &device_addr, &json!({ "Command": "Channel/GetAllConf" }), DEVICE_TIMEOUT)
+            .await
+            .unwrap();
+        set_local_token(&device_addr, None);
+        assert_eq!(result["Brightness"], 55);
     }
 
     #[tokio::test]

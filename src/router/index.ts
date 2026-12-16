@@ -28,7 +28,7 @@ const router = createRouter({
         {
           path: '',
           redirect: (to) => {
-            return { path: `/device/${to.params.id}/common` };
+            return { name: 'CommonSettings', params: { id: to.params.id } };
           },
         },
         {

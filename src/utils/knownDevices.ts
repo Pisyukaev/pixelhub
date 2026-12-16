@@ -1,4 +1,5 @@
 import type { DivoomDevice } from '../types/device';
+import { formatDeviceAddress, splitDeviceAddress } from './device';
 import { stableDeviceKey } from './deviceIps';
 
 /**
@@ -74,4 +75,54 @@ export function rememberManualDevice(device: DivoomDevice): void {
 
 export function forgetDevice(ip: string): void {
   saveKnownDevices(loadKnownDevices().filter((d) => d.ip_address !== ip));
+}
+
+/**
+ * Applies remembered custom ports (or explicit `preferredPorts` keyed by host IP)
+ * to bare IPs returned by the Divoom cloud scan.
+ */
+export function applyKnownPorts(
+  scanned: DivoomDevice[],
+  preferredPorts?: Record<string, number | null>,
+): DivoomDevice[] {
+  const known = loadKnownDevices();
+  const portByKey = new Map<string, number>();
+  const portsByHost = new Map<string, Set<number>>();
+
+  for (const d of known) {
+    const { host, port } = splitDeviceAddress(d.ip_address);
+    if (port === null) continue;
+    const key = stableDeviceKey(d as DivoomDevice);
+    if (key) portByKey.set(key, port);
+    let set = portsByHost.get(host);
+    if (!set) {
+      set = new Set();
+      portsByHost.set(host, set);
+    }
+    set.add(port);
+  }
+
+  return scanned.map((device) => {
+    if (!device.ip_address) return device;
+    const { host, port } = splitDeviceAddress(device.ip_address);
+    if (port !== null) return device;
+
+    let resolvedPort: number | null | undefined;
+    if (preferredPorts && Object.prototype.hasOwnProperty.call(preferredPorts, host)) {
+      resolvedPort = preferredPorts[host];
+    } else {
+      const key = stableDeviceKey(device);
+      if (key && portByKey.has(key)) {
+        resolvedPort = portByKey.get(key);
+      } else {
+        const hostPorts = portsByHost.get(host);
+        if (hostPorts && hostPorts.size === 1) {
+          resolvedPort = hostPorts.values().next().value;
+        }
+      }
+    }
+
+    const formatted = formatDeviceAddress(host, resolvedPort);
+    return formatted === device.ip_address ? device : { ...device, ip_address: formatted };
+  });
 }

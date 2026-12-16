@@ -2,7 +2,7 @@ import { scanDevices } from '../api/common';
 import type { DivoomDevice } from '../types/device';
 import type { ScreenConfigs } from '../types/screen';
 import { followDeviceIps, type IpMove } from '../utils/deviceIps';
-import { isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
+import { applyKnownPorts, isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
 import { pushLocalToken } from '../utils/localToken';
 import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
@@ -20,8 +20,11 @@ import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
  * `sendConfigsToAllDevices`). The scanned devices are remembered
  * (utils/knownDevices.ts).
  */
-export async function scanDevicesFollowingIps(options: { resendScreens: boolean }): Promise<DivoomDevice[]> {
-  const devices = await scanDevices();
+export async function scanDevicesFollowingIps(options: {
+  resendScreens: boolean;
+  preferredPorts?: Record<string, number | null>;
+}): Promise<DivoomDevice[]> {
+  const devices = applyKnownPorts(await scanDevices(), options.preferredPorts);
   const firstSeen = devices.filter((d) => d.ip_address && !isKnownDevice(d));
   const moves = followDeviceIps(devices);
   rememberScannedDevices(devices);
