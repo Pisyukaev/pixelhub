@@ -48,6 +48,9 @@ const MISSING_VALUE: &str = "--";
 /// their snake_case names on the JS side.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LiveText {
+    /// Frontend element id (kept in the IPC payload for compatibility; wire
+    /// `TextId`s are assigned 1-based in `build_wire_items`).
+    #[allow(dead_code)]
     pub id: u32,
     pub template: String,
     pub x: u32,
@@ -120,12 +123,13 @@ pub async fn send_live_screen(
     .map_err(|e| format!("Failed to encode background: {}", e))??;
     let port = server_port().await?;
     let host = local_ip_towards(&ip_address)?;
+    let base = format!("http://{}:{}", host, port);
+    let (templates, items) = build_wire_items(&base, &ip_address, screen_index, &texts);
 
     let version = {
         let mut screens = lock(screens());
         let key = (ip_address.clone(), screen_index);
         let version = screens.get(&key).map_or(1, |s| s.version + 1);
-        let templates = texts.iter().map(|t| (t.id, t.template.clone())).collect();
         screens.insert(
             key,
             LiveScreen {
@@ -140,21 +144,6 @@ pub async fn send_live_screen(
         version
     };
 
-    let base = format!("http://{}:{}", host, port);
-    let items: Vec<NetTextItem> = texts
-        .iter()
-        .map(|t| NetTextItem {
-            text_id: t.id,
-            x: t.x.min(LCD_SIZE - 1),
-            y: t.y.min(LCD_SIZE - 1),
-            width: t.width.clamp(1, LCD_SIZE),
-            font: t.font,
-            color: t.color.clone(),
-            align: t.align,
-            url: format!("{}/text/{}/{}/{}", base, ip_address, screen_index, t.id),
-            update_seconds: UPDATE_SECONDS,
-        })
-        .collect();
     let background_url = format!("{}/bg/{}/{}/{}.gif", base, ip_address, screen_index, version);
 
     send_command_with_timeout(
@@ -165,6 +154,34 @@ pub async fn send_live_screen(
     .await
     .map(|_| crate::screen_state::set_live(&ip_address, screen_index))
     .map_err(|e| format!("Failed to send live screen: {}", e))
+}
+
+fn build_wire_items(
+    base: &str,
+    ip_address: &str,
+    screen_index: u32,
+    texts: &[LiveText],
+) -> (HashMap<u32, String>, Vec<NetTextItem>) {
+    let mut templates = HashMap::with_capacity(texts.len());
+    let mut items = Vec::with_capacity(texts.len());
+    for (idx, t) in texts.iter().enumerate() {
+        // The Times Gate ignores `TextId: 0` in `Draw/SendHttpItemList`, so
+        // assign 1-based wire IDs regardless of the frontend's element IDs.
+        let wire_id = (idx as u32) + 1;
+        templates.insert(wire_id, t.template.clone());
+        items.push(NetTextItem {
+            text_id: wire_id,
+            x: t.x.min(LCD_SIZE - 1),
+            y: t.y.min(LCD_SIZE - 1),
+            width: t.width.clamp(1, LCD_SIZE),
+            font: t.font,
+            color: t.color.clone(),
+            align: t.align,
+            url: format!("{}/text/{}/{}/{}", base, ip_address, screen_index, wire_id),
+            update_seconds: UPDATE_SECONDS,
+        });
+    }
+    (templates, items)
 }
 
 /// A live text as the device shows it now; fields stay snake_case on the JS side.
@@ -785,6 +802,41 @@ mod tests {
         .unwrap();
         println!("live screen sent, serving for {} s", seconds);
         tokio::time::sleep(Duration::from_secs(seconds)).await;
+    }
+
+    #[test]
+    fn wire_items_use_one_based_text_ids_even_when_input_starts_at_zero() {
+        let texts = vec![
+            LiveText {
+                id: 0,
+                template: "CPU {cpu}%".into(),
+                x: 4,
+                y: 4,
+                width: 124,
+                font: 4,
+                color: "#FFFFFF".into(),
+                align: 1,
+            },
+            LiveText {
+                id: 1,
+                template: "{time}".into(),
+                x: 4,
+                y: 22,
+                width: 124,
+                font: 4,
+                color: "#FFFFFF".into(),
+                align: 1,
+            },
+        ];
+        let (templates, items) = build_wire_items("http://10.0.0.2:47630", "10.0.0.5", 2, &texts);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text_id, 1);
+        assert_eq!(items[0].url, "http://10.0.0.2:47630/text/10.0.0.5/2/1");
+        assert_eq!(items[1].text_id, 2);
+        assert_eq!(items[1].url, "http://10.0.0.2:47630/text/10.0.0.5/2/2");
+        assert_eq!(templates.get(&1).map(String::as_str), Some("CPU {cpu}%"));
+        assert_eq!(templates.get(&2).map(String::as_str), Some("{time}"));
+        assert!(!templates.contains_key(&0));
     }
 
     #[test]

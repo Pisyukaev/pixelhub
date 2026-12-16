@@ -345,7 +345,7 @@ pub const ITEM_TYPE_NET_TEXT: u32 = 23;
 /// One type-23 item of `Draw/SendHttpItemList`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetTextItem {
-    /// Unique per screen, below 40.
+    /// Unique per screen, 1..40 (the Times Gate ignores `TextId: 0`).
     pub text_id: u32,
     pub x: u32,
     pub y: u32,
