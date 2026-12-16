@@ -12,6 +12,7 @@ import {
   LIVE_TEXT_HEIGHT,
   LIVE_VALUES,
   TEXT_ALIGNMENT_OPTIONS,
+  TEXT_IDS,
 } from '../constants';
 import type { ScreenConfig, ScreenConfigs, ScreenImage, TextElement } from '../types/screen';
 
@@ -247,10 +248,32 @@ export function normalizeText(text: TextElement): TextElement {
   return { ...rest, x: Math.round(x) };
 }
 
-export function normalizeConfig<T extends Pick<ScreenConfig, 'texts'>>(config: T): T {
-  return config.texts.some((t) => t.textWidth !== undefined)
-    ? { ...config, texts: config.texts.map(normalizeText) }
-    : config;
+export function normalizeConfig<T extends Pick<ScreenConfig, 'texts'> & Partial<Pick<ScreenConfig, 'textIds'>>>(
+  config: T,
+): T {
+  const needsTextWidth = config.texts.some((t) => t.textWidth !== undefined);
+  const needsIdFix =
+    config.texts.some((t) => t.id <= 0) ||
+    (config.textIds?.some((id) => id <= 0) ?? false);
+  if (!needsTextWidth && !needsIdFix) return config;
+
+  let texts = needsTextWidth ? config.texts.map(normalizeText) : config.texts;
+  let textIds = config.textIds;
+
+  if (needsIdFix) {
+    const used = new Set(texts.filter((t) => t.id > 0).map((t) => t.id));
+    texts = texts.map((t) => {
+      if (t.id > 0) return t;
+      const nextId = TEXT_IDS.find((id) => !used.has(id)) ?? Math.max(0, ...used) + 1;
+      used.add(nextId);
+      return { ...t, id: nextId };
+    });
+    if (textIds) {
+      textIds = [...new Set(textIds.filter((id) => id > 0 && !used.has(id)))].sort((a, b) => a - b);
+    }
+  }
+
+  return textIds !== undefined ? { ...config, texts, textIds } : { ...config, texts };
 }
 
 /** How a text is drawn: the canvas font, the shown string and its anchor. */
