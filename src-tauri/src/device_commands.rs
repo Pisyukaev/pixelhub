@@ -30,6 +30,8 @@ pub async fn get_device_info(ip_address: String) -> Result<DeviceSettings, Strin
 
 /// A device answers `Channel/GetAllConf` within this time, or is taken as unreachable.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Manual "Add by IP" probes wait longer (cross-subnet/Wi-Fi) and surface the error reason.
+const MANUAL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Whether the device at an IP answers on the LAN (`check_device`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -44,6 +46,13 @@ pub enum DeviceStatus {
     Unreachable,
 }
 
+/// Result of a one-shot manual probe (`probe_device`), including the failure reason if unreachable.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProbeResult {
+    pub status: DeviceStatus,
+    pub error: Option<String>,
+}
+
 /// Checks the device at `ip_address` on the LAN, without the cloud: a cheap
 /// `Channel/GetAllConf` with a short timeout. Polled while the app is open.
 #[tauri::command]
@@ -52,6 +61,25 @@ pub async fn check_device(ip_address: String) -> DeviceStatus {
         Ok(reply) if proto::is_token_error(&reply) => DeviceStatus::TokenRequired,
         Ok(_) => DeviceStatus::Online,
         Err(_) => DeviceStatus::Unreachable,
+    }
+}
+
+/// Probes `ip_address` once for manual adding and returns the transport/HTTP error on failure.
+#[tauri::command]
+pub async fn probe_device(ip_address: String) -> ProbeResult {
+    match send_command_with_timeout(&ip_address, &proto::get_all_conf(), MANUAL_PROBE_TIMEOUT).await {
+        Ok(reply) if proto::is_token_error(&reply) => ProbeResult {
+            status: DeviceStatus::TokenRequired,
+            error: None,
+        },
+        Ok(_) => ProbeResult {
+            status: DeviceStatus::Online,
+            error: None,
+        },
+        Err(err) => ProbeResult {
+            status: DeviceStatus::Unreachable,
+            error: Some(err),
+        },
     }
 }
 
@@ -283,5 +311,24 @@ mod tests {
     #[test]
     fn device_status_is_snake_case_in_js() {
         assert_eq!(serde_json::to_value(DeviceStatus::TokenRequired).unwrap(), "token_required");
+    }
+
+    #[tokio::test]
+    async fn probe_device_reports_status_and_error_detail() {
+        let s = device_answering(json!({ "error_code": 0, "Brightness": 50 })).await;
+        assert_eq!(
+            probe_device(host(&s)).await,
+            ProbeResult { status: DeviceStatus::Online, error: None }
+        );
+
+        let s = device_answering(json!({ "error_code": "DeviceToken is err" })).await;
+        assert_eq!(
+            probe_device(host(&s)).await,
+            ProbeResult { status: DeviceStatus::TokenRequired, error: None }
+        );
+
+        let unreachable = probe_device("127.0.0.1:9".into()).await;
+        assert_eq!(unreachable.status, DeviceStatus::Unreachable);
+        assert!(unreachable.error.is_some());
     }
 }

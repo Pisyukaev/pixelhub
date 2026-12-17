@@ -49,8 +49,8 @@ const localTokens = new Map<string, number>();
   if (tokenRequiredIps.delete(from)) tokenRequiredIps.add(to);
 };
 
-// A device on the LAN that the cloud doesn't report: add it by IP (192.168.1.99).
-const lanOnlyIps = new Set(['192.168.1.99']);
+// A device on the LAN that the cloud doesn't report: add it by IP (192.168.1.99 or 192.168.1.99:9000).
+const lanOnlyIps = new Set(['192.168.1.99', '192.168.1.99:9000']);
 // `__mockCloudDown(true)`: the cloud is unreachable (scan finds nothing, no LCD info);
 // remembered devices are still shown and answer on the LAN.
 let cloudDown = false;
@@ -383,7 +383,8 @@ export function installTauriMock() {
     // A device that is off (`__mockDeviceOff`) fails every command sent to it.
     if (typeof args.ipAddress === 'string' && DEVICE_COMMANDS.has(cmd) && !answers(args.ipAddress)) {
       await delay(500);
-      throw `Failed to send command: error sending request for url (http://${args.ipAddress}/post)`;
+      const endpoint = args.ipAddress.endsWith(':9000') ? 'divoom_api' : 'post';
+      throw `Failed to send command: error sending request for url (http://${args.ipAddress}/${endpoint})`;
     }
     switch (cmd) {
       case 'scan_devices':
@@ -394,6 +395,21 @@ export function installTauriMock() {
         const ip = args.ipAddress as string;
         if (!answers(ip)) return 'unreachable';
         return tokenRequiredIps.has(ip) && !localTokens.has(ip) ? 'token_required' : 'online';
+      }
+      case 'probe_device': {
+        await delay(300);
+        const ip = args.ipAddress as string;
+        if (!answers(ip)) {
+          const endpoint = ip.endsWith(':9000') ? 'divoom_api' : 'post';
+          return {
+            status: 'unreachable',
+            error: `Failed to send command: error sending request for url (http://${ip}/${endpoint})`,
+          };
+        }
+        return {
+          status: tokenRequiredIps.has(ip) && !localTokens.has(ip) ? 'token_required' : 'online',
+          error: null,
+        };
       }
       case 'get_device_info':
         await delay(300);

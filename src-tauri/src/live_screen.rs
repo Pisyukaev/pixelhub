@@ -144,7 +144,7 @@ pub async fn send_live_screen(
         version
     };
 
-    let background_url = format!("{}/bg/{}/{}/{}.gif", base, ip_address, screen_index, version);
+    let background_url = format!("{}/bg/{}/{}/{}.gif", base, route_segment(&ip_address), screen_index, version);
 
     send_command_with_timeout(
         &ip_address,
@@ -156,6 +156,16 @@ pub async fn send_live_screen(
     .map_err(|e| format!("Failed to send live screen: {}", e))
 }
 
+/// Encodes `ip_address` for live-screen URL path segments without `:` so
+/// device firmware URL parsers do not mistake a port suffix for part of a host.
+fn route_segment(ip_address: &str) -> String {
+    ip_address.replace(':', "-")
+}
+
+fn decode_route_segment(segment: &str) -> String {
+    segment.replacen('-', ":", 1)
+}
+
 fn build_wire_items(
     base: &str,
     ip_address: &str,
@@ -164,6 +174,7 @@ fn build_wire_items(
 ) -> (HashMap<u32, String>, Vec<NetTextItem>) {
     let mut templates = HashMap::with_capacity(texts.len());
     let mut items = Vec::with_capacity(texts.len());
+    let segment = route_segment(ip_address);
     for (idx, t) in texts.iter().enumerate() {
         // The Times Gate ignores `TextId: 0` in `Draw/SendHttpItemList`, so
         // assign 1-based wire IDs regardless of the frontend's element IDs.
@@ -177,7 +188,7 @@ fn build_wire_items(
             font: t.font,
             color: t.color.clone(),
             align: t.align,
-            url: format!("{}/text/{}/{}/{}", base, ip_address, screen_index, wire_id),
+            url: format!("{}/text/{}/{}/{}", base, segment, screen_index, wire_id),
             update_seconds: UPDATE_SECONDS,
         });
     }
@@ -265,10 +276,11 @@ fn encode_background_gif(background: &str, overlay: Option<&str>) -> Result<Vec<
 /// This PC's address on the interface that routes to the device. Connecting
 /// a UDP socket sends nothing; it only picks the route.
 fn local_ip_towards(device_ip: &str) -> Result<IpAddr, String> {
+    let (host, port) = proto::split_host_port(device_ip);
     let socket = UdpSocket::bind(("0.0.0.0", 0))
         .map_err(|e| format!("Failed to find this PC's address: {}", e))?;
     socket
-        .connect((device_ip, 80))
+        .connect((host, port.unwrap_or(proto::DEFAULT_DEVICE_PORT)))
         .map_err(|e| format!("Failed to find this PC's address: {}", e))?;
     socket
         .local_addr()
@@ -374,7 +386,7 @@ async fn respond(path: &str, peer: IpAddr) -> Response {
         return Response::status(404, "Not Found");
     };
     // Each device may read only its own screens (plus this PC, for debugging).
-    if !peer.is_loopback() && peer.to_string() != route.ip() {
+    if !peer.is_loopback() && peer.to_string() != proto::device_host(route.ip()) {
         return Response::status(403, "Forbidden");
     }
 
@@ -467,11 +479,11 @@ fn parse_route(path: &str) -> Option<Route> {
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match segments.as_slice() {
         ["bg", ip, screen, file] if file.ends_with(".gif") => Some(Route::Background {
-            ip: ip.to_string(),
+            ip: decode_route_segment(ip),
             screen: screen.parse().ok()?,
         }),
         ["text", ip, screen, id] => Some(Route::Text {
-            ip: ip.to_string(),
+            ip: decode_route_segment(ip),
             screen: screen.parse().ok()?,
             id: id.parse().ok()?,
         }),
@@ -715,9 +727,23 @@ mod tests {
             parse_route("/text/192.168.1.5/4/12"),
             Some(Route::Text { ip: "192.168.1.5".into(), screen: 4, id: 12 })
         );
+        assert_eq!(
+            parse_route("/bg/192.168.1.5-9000/0/3.gif"),
+            Some(Route::Background { ip: "192.168.1.5:9000".into(), screen: 0 })
+        );
+        assert_eq!(
+            parse_route("/text/192.168.1.5-9000/4/12"),
+            Some(Route::Text { ip: "192.168.1.5:9000".into(), screen: 4, id: 12 })
+        );
         assert_eq!(parse_route("/bg/192.168.1.5/0/3.png"), None);
         assert_eq!(parse_route("/text/192.168.1.5/x/1"), None);
         assert_eq!(parse_route("/"), None);
+    }
+
+    #[test]
+    fn local_ip_towards_accepts_ip_with_port() {
+        let local = local_ip_towards("127.0.0.1:9000").unwrap();
+        assert!(local.is_loopback());
     }
 
     #[tokio::test]
@@ -745,6 +771,30 @@ mod tests {
         forget(ip, 1);
         let gone = respond("/bg/10.9.8.7/1/1.gif", ip.parse().unwrap()).await;
         assert_eq!(gone.status, 404);
+    }
+
+    #[tokio::test]
+    async fn serves_custom_port_device_by_host_ip() {
+        let addr = "10.9.8.9:9000";
+        lock(screens()).insert(
+            (addr.to_string(), 1),
+            LiveScreen {
+                gif: vec![4, 5, 6],
+                version: 1,
+                templates: HashMap::new(),
+                texts: Vec::new(),
+                sent_at: Instant::now(),
+                last_fetch: None,
+            },
+        );
+
+        let own = respond("/bg/10.9.8.9-9000/1/1.gif", "10.9.8.9".parse().unwrap()).await;
+        assert_eq!((own.status, own.body), (200, vec![4, 5, 6]));
+
+        let other = respond("/bg/10.9.8.9-9000/1/1.gif", "10.9.8.6".parse().unwrap()).await;
+        assert_eq!(other.status, 403);
+
+        forget(addr, 1);
     }
 
     /// Manual check on a real Times Gate: sends a live screen to LCD 0 and keeps
@@ -837,6 +887,10 @@ mod tests {
         assert_eq!(templates.get(&1).map(String::as_str), Some("CPU {cpu}%"));
         assert_eq!(templates.get(&2).map(String::as_str), Some("{time}"));
         assert!(!templates.contains_key(&0));
+
+        let (_templates_port, items_port) =
+            build_wire_items("http://10.0.0.2:47630", "10.0.0.5:9000", 2, &texts);
+        assert_eq!(items_port[0].url, "http://10.0.0.2:47630/text/10.0.0.5-9000/2/1");
     }
 
     #[test]

@@ -25,8 +25,36 @@ pub const LCD_COUNT: usize = 5;
 /// ClockId of the "PC Monitor" sub dial.
 pub const PC_MONITOR_CLOCK_ID: u64 = 625;
 
-pub fn device_post_url(ip: &str) -> String {
-    format!("http://{}/post", ip)
+pub const DEFAULT_DEVICE_PORT: u16 = 80;
+/// Some Times Gate firmware/models expose their local HTTP API on port 9000 at `/divoom_api`.
+pub const DIVOOM_API_PORT: u16 = 9000;
+
+/// Splits `"192.168.1.42:9000"` into `("192.168.1.42", Some(9000))` when a valid `1..=65535` port is present.
+pub fn split_host_port(address: &str) -> (&str, Option<u16>) {
+    if let Some((host, port_str)) = address.rsplit_once(':') {
+        if !host.is_empty() && !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return (host, Some(port));
+                }
+            }
+        }
+    }
+    (address, None)
+}
+
+/// Returns the bare host/IP part of a device address (`"192.168.1.42:9000"` -> `"192.168.1.42"`).
+pub fn device_host(address: &str) -> &str {
+    split_host_port(address).0
+}
+
+pub fn device_post_url(address: &str) -> String {
+    let (host, port) = split_host_port(address);
+    match port {
+        Some(DIVOOM_API_PORT) => format!("http://{}:{}/divoom_api", host, DIVOOM_API_PORT),
+        Some(DEFAULT_DEVICE_PORT) | None => format!("http://{}/post", host),
+        Some(port) => format!("http://{}:{}/post", host, port),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -86,11 +114,11 @@ pub fn check_cloud_response(response: Value) -> Result<Value, String> {
 }
 
 /// `Hardware` is not in the public docs but the cloud does return it.
+/// Times Gate uses `400` (port 80 `/post`) and `402` (newer revision on port 9000 `/divoom_api`).
 pub fn hardware_to_device_type(hardware: u64) -> &'static str {
     match hardware {
-        400 => "Times Gate",
+        400 | 402 => "Times Gate",
         401 => "Pixoo 64",
-        402 => "Pixoo 32",
         403 => "Pixoo 16",
         404 => "Ditoo",
         405 => "Ditoo Plus",
@@ -101,6 +129,14 @@ pub fn hardware_to_device_type(hardware: u64) -> &'static str {
     }
 }
 
+/// Default non-80 HTTP port for hardware revisions that expose `/divoom_api` on port 9000.
+pub fn hardware_default_port(hardware: u64) -> Option<u16> {
+    match hardware {
+        402 => Some(DIVOOM_API_PORT),
+        _ => None,
+    }
+}
+
 /// Parses the `Device/ReturnSameLANDevice` response.
 pub fn parse_device_list(json: &Value) -> Vec<DivoomDevice> {
     let Some(list) = json.get("DeviceList").and_then(Value::as_array) else {
@@ -108,24 +144,28 @@ pub fn parse_device_list(json: &Value) -> Vec<DivoomDevice> {
     };
 
     list.iter()
-        .map(|d| DivoomDevice {
-            name: d
-                .get("DeviceName")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown Device")
-                .to_string(),
-            mac_address: d.get("DeviceMac").and_then(Value::as_str).map(str::to_string),
-            device_type: hardware_to_device_type(
-                d.get("Hardware").and_then(Value::as_u64).unwrap_or(0),
-            )
-            .to_string(),
-            ip_address: d
+        .map(|d| {
+            let hardware = d.get("Hardware").and_then(Value::as_u64).unwrap_or(0);
+            let ip_address = d
                 .get("DevicePrivateIP")
                 .and_then(Value::as_str)
-                .map(str::to_string),
-            signal_strength: None,
-            is_connected: true,
-            device_id: d.get("DeviceId").and_then(Value::as_u64),
+                .map(|ip| match (split_host_port(ip).1, hardware_default_port(hardware)) {
+                    (None, Some(port)) if !ip.is_empty() => format!("{}:{}", ip, port),
+                    _ => ip.to_string(),
+                });
+            DivoomDevice {
+                name: d
+                    .get("DeviceName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown Device")
+                    .to_string(),
+                mac_address: d.get("DeviceMac").and_then(Value::as_str).map(str::to_string),
+                device_type: hardware_to_device_type(hardware).to_string(),
+                ip_address,
+                signal_strength: None,
+                is_connected: true,
+                device_id: d.get("DeviceId").and_then(Value::as_u64),
+            }
         })
         .collect()
 }
@@ -549,8 +589,28 @@ mod tests {
     fn hardware_codes_map_to_models() {
         assert_eq!(hardware_to_device_type(400), "Times Gate");
         assert_eq!(hardware_to_device_type(401), "Pixoo 64");
+        assert_eq!(hardware_to_device_type(402), "Times Gate");
         assert_eq!(hardware_to_device_type(408), "Pixoo Mini");
         assert_eq!(hardware_to_device_type(0), "Unknown Divoom Device");
+        assert_eq!(hardware_default_port(400), None);
+        assert_eq!(hardware_default_port(402), Some(9000));
+    }
+
+    #[test]
+    fn hardware_402_defaults_to_port_9000_in_device_list() {
+        let json = json!({
+            "DeviceList": [{
+                "DeviceName": "Times Gate",
+                "DeviceId": 300099999,
+                "DevicePrivateIP": "192.168.200.10",
+                "DeviceMac": "f4e25df287bb",
+                "Hardware": 402
+            }]
+        });
+        let devices = parse_device_list(&json);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].device_type, "Times Gate");
+        assert_eq!(devices[0].ip_address.as_deref(), Some("192.168.200.10:9000"));
     }
 
     #[test]
@@ -676,6 +736,23 @@ mod tests {
     #[test]
     fn device_url_matches_docs() {
         assert_eq!(device_post_url("10.0.0.5"), "http://10.0.0.5/post");
+        assert_eq!(device_post_url("10.0.0.5:80"), "http://10.0.0.5/post");
+        assert_eq!(device_post_url("10.0.0.5:9000"), "http://10.0.0.5:9000/divoom_api");
+        assert_eq!(device_post_url("10.0.0.5:8080"), "http://10.0.0.5:8080/post");
+        assert_eq!(device_post_url("10.0.0.5:0"), "http://10.0.0.5:0/post");
+        assert_eq!(device_post_url("10.0.0.5:abc"), "http://10.0.0.5:abc/post");
+    }
+
+    #[test]
+    fn splits_host_and_port() {
+        assert_eq!(split_host_port("10.0.0.5"), ("10.0.0.5", None));
+        assert_eq!(split_host_port("10.0.0.5:9000"), ("10.0.0.5", Some(9000)));
+        assert_eq!(split_host_port("10.0.0.5:80"), ("10.0.0.5", Some(80)));
+        assert_eq!(split_host_port("10.0.0.5:0"), ("10.0.0.5:0", None));
+        assert_eq!(split_host_port("10.0.0.5:abc"), ("10.0.0.5:abc", None));
+        assert_eq!(split_host_port(":9000"), (":9000", None));
+        assert_eq!(device_host("10.0.0.5:9000"), "10.0.0.5");
+        assert_eq!(device_host("10.0.0.5"), "10.0.0.5");
     }
 
     #[test]

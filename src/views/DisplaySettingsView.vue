@@ -10,9 +10,10 @@ const { t } = useI18n();
 
 const deviceId = computed(() => route.params.id as string);
 const deviceIp = computed(() => parseDeviceIp(deviceId.value));
+const encodedDeviceId = computed(() => (deviceIp.value ? encodeURIComponent(deviceIp.value) : ''));
 </script>
 
 <template>
-  <ScreenManager v-if="deviceIp" :device-id="deviceId" :device-ip="deviceIp" />
+  <ScreenManager v-if="deviceIp" :device-id="encodedDeviceId" :device-ip="deviceIp" />
   <el-alert v-else :title="t('displaySettings.timesGateOnly')" type="info" :closable="false" show-icon />
 </template>

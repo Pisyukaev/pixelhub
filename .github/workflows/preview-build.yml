@@ -1,0 +1,94 @@
+name: Preview Build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  build-preview:
+    name: Build Windows preview
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'preview-build'
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: latest
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build preview app and installer
+        shell: bash
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > src-tauri/tauri.preview.conf.json
+          trap 'rm -f src-tauri/tauri.preview.conf.json' EXIT
+          pnpm tauri build --ci --no-sign --config src-tauri/tauri.preview.conf.json
+
+      - name: Compute artifact suffix
+        id: meta
+        shell: bash
+        run: |
+          raw_ref="${{ github.head_ref || github.ref_name }}"
+          safe_ref=$(printf '%s' "$raw_ref" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')
+          short_sha="${GITHUB_SHA::7}"
+          echo "suffix=${safe_ref}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "branch=${raw_ref}" >> "$GITHUB_OUTPUT"
+          echo "sha=${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload portable executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelhub-preview-portable-${{ steps.meta.outputs.suffix }}
+          path: src-tauri/target/release/PixelHub.exe
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload NSIS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelhub-preview-installer-${{ steps.meta.outputs.suffix }}
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Write summary
+        shell: bash
+        run: |
+          {
+            echo "## Preview Build"
+            echo ""
+            echo "- **Branch:** \`${{ steps.meta.outputs.branch }}\`"
+            echo "- **Commit:** \`${{ steps.meta.outputs.sha }}\`"
+            echo ""
+            echo "### Artifacts"
+            echo "- \`pixelhub-preview-portable-${{ steps.meta.outputs.suffix }}\`: standalone \`PixelHub.exe\` (no installation needed, does not overwrite an existing install)."
+            echo "- \`pixelhub-preview-installer-${{ steps.meta.outputs.suffix }}\`: full NSIS installer (\`*-setup.exe\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

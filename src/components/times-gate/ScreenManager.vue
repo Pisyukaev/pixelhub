@@ -83,9 +83,13 @@ function emptyConfig(screenIndex: number): ScreenConfig {
   return { screenIndex, texts: [], textIds: TEXT_IDS };
 }
 
+function configStorageKey(ip: string): string {
+  return `screen_configs_${encodeURIComponent(ip)}`;
+}
+
 function loadConfigs() {
   const configs: ScreenConfigs = {};
-  const stored = localStorage.getItem(`screen_configs_${props.deviceId}`);
+  const stored = localStorage.getItem(configStorageKey(props.deviceIp));
   if (stored) {
     try {
       Object.assign(configs, JSON.parse(stored));
@@ -101,7 +105,7 @@ function loadConfigs() {
 
 function saveConfigs() {
   try {
-    localStorage.setItem(`screen_configs_${props.deviceId}`, JSON.stringify(screenConfigs.value));
+    localStorage.setItem(configStorageKey(props.deviceIp), JSON.stringify(screenConfigs.value));
   } catch (error) {
     console.error('Error saving configs:', error);
     ElMessage.error(t('screenManager.configSaveError'));
@@ -175,7 +179,7 @@ async function handleSendAllToDevice() {
 }
 
 onBeforeMount(loadConfigs);
-watch(() => props.deviceId, () => {
+watch(() => props.deviceIp, () => {
   editingCustomScreen.value = null;
   loadConfigs();
 });

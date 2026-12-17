@@ -16,7 +16,7 @@ import {
   switchingProfileIps,
 } from '../composables/useScreenProfiles';
 import { invokeCommand } from '../api/times-gate';
-import { parseDeviceIp } from '../utils/device';
+import { parseDeviceIp, safeDecodeRouteId } from '../utils/device';
 
 const route = useRoute();
 const router = useRouter();
@@ -24,10 +24,11 @@ const { t } = useI18n();
 const { findByRouteId, hasScanned, forgetRemembered } = useDevices();
 
 const routeId = computed(() => route.params.id as string);
+const encodedRouteId = computed(() => encodeURIComponent(safeDecodeRouteId(routeId.value)));
 const device = computed(() => findByRouteId(routeId.value));
 const deviceIp = computed(() => parseDeviceIp(routeId.value));
 
-const title = computed(() => device.value?.name ?? deviceIp.value ?? decodeURIComponent(routeId.value));
+const title = computed(() => device.value?.name ?? deviceIp.value ?? safeDecodeRouteId(routeId.value));
 
 // Screens editor is Times Gate specific; show it for unknown devices too until discovery finishes.
 const showScreens = computed(() => !hasScanned.value || !device.value || isTimesGate(device.value));
@@ -141,7 +142,7 @@ async function handleReboot() {
     <DeviceScreensNow v-if="showScreensNow && deviceIp" :device-ip="deviceIp" />
 
     <nav class="tabs" role="tablist">
-      <router-link v-for="tab in tabs" :key="tab.key" :to="`/device/${routeId}/${tab.key}`" class="tab"
+      <router-link v-for="tab in tabs" :key="tab.key" :to="`/device/${encodedRouteId}/${tab.key}`" class="tab"
         active-class="is-active" role="tab">
         <el-icon><component :is="tab.icon" /></el-icon>
         {{ tab.label }}

@@ -18,6 +18,7 @@ import {
   refreshPcMonitorStatus,
 } from '../composables/usePcMonitorSend';
 import { syncActiveProfilePcMonitor } from '../composables/useScreenProfiles';
+import { parseDeviceIp } from '../utils/device';
 import {
   selectedIndependence,
   type DiskUsage,
@@ -30,13 +31,7 @@ const { t } = useI18n();
 
 const route = useRoute();
 
-const deviceIp = computed(() => {
-  const decodedId = decodeURIComponent(route.params.id as string);
-  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(decodedId)) {
-    return decodedId;
-  }
-  return '';
-});
+const deviceIp = computed(() => parseDeviceIp(route.params.id as string) ?? '');
 
 const metrics = ref<SystemMetrics | null>(null);
 const isLoading = ref(false);
