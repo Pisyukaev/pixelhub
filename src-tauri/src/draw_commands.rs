@@ -326,7 +326,7 @@ pub(crate) async fn get_lcd_info_from(
     let host = proto::device_host(ip_address);
     let device_id = devices
         .iter()
-        .find(|d| d.ip_address.as_deref() == Some(host))
+        .find(|d| d.ip_address.as_deref().map(proto::device_host) == Some(host))
         .ok_or_else(|| format!("Device with IP {} not found", ip_address))?
         .device_id
         .ok_or("Device has no ID")?;
@@ -695,7 +695,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "ReturnCode": 0,
                 "DeviceList": [
-                    { "DeviceName": "Gate", "DeviceId": 300038420, "DevicePrivateIP": "10.0.0.100", "Hardware": 400 }
+                    { "DeviceName": "Gate", "DeviceId": 300038420, "DevicePrivateIP": "10.0.0.100", "Hardware": 402 }
                 ]
             })))
             .mount(&cloud)
@@ -709,13 +709,16 @@ mod tests {
                 "LcdIndependence": 980,
                 "LcdIndependenceList": [{ "LcdIndependence": 980, "LcdList": [] }]
             })))
-            .expect(1)
+            .expect(2)
             .mount(&cloud)
             .await;
 
         let info = get_lcd_info_from(&cloud.uri(), "10.0.0.100:9000").await.unwrap();
         assert_eq!(info.device_id, 300038420);
         assert_eq!(info.lcd_independence, 980);
+
+        let info_bare = get_lcd_info_from(&cloud.uri(), "10.0.0.100").await.unwrap();
+        assert_eq!(info_bare.device_id, 300038420);
     }
 
     #[tokio::test]

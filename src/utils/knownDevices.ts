@@ -79,7 +79,8 @@ export function forgetDevice(ip: string): void {
 
 /**
  * Applies remembered custom ports (or explicit `preferredPorts` keyed by host IP)
- * to bare IPs returned by the Divoom cloud scan.
+ * to addresses returned by the Divoom cloud scan, and preserves known models
+ * when the cloud reports `"Unknown Divoom Device"`.
  */
 export function applyKnownPorts(
   scanned: DivoomDevice[],
@@ -88,41 +89,66 @@ export function applyKnownPorts(
   const known = loadKnownDevices();
   const portByKey = new Map<string, number>();
   const portsByHost = new Map<string, Set<number>>();
+  const typeByKey = new Map<string, string>();
+  const typesByHost = new Map<string, Set<string>>();
 
   for (const d of known) {
     const { host, port } = splitDeviceAddress(d.ip_address);
-    if (port === null) continue;
     const key = stableDeviceKey(d as DivoomDevice);
-    if (key) portByKey.set(key, port);
-    let set = portsByHost.get(host);
-    if (!set) {
-      set = new Set();
-      portsByHost.set(host, set);
+    if (port !== null) {
+      if (key) portByKey.set(key, port);
+      let set = portsByHost.get(host);
+      if (!set) {
+        set = new Set();
+        portsByHost.set(host, set);
+      }
+      set.add(port);
     }
-    set.add(port);
+    if (d.device_type && d.device_type !== 'Unknown Divoom Device') {
+      if (key) typeByKey.set(key, d.device_type);
+      let set = typesByHost.get(host);
+      if (!set) {
+        set = new Set();
+        typesByHost.set(host, set);
+      }
+      set.add(d.device_type);
+    }
   }
 
   return scanned.map((device) => {
     if (!device.ip_address) return device;
     const { host, port } = splitDeviceAddress(device.ip_address);
-    if (port !== null) return device;
+    const key = stableDeviceKey(device);
 
     let resolvedPort: number | null | undefined;
     if (preferredPorts && Object.prototype.hasOwnProperty.call(preferredPorts, host)) {
       resolvedPort = preferredPorts[host];
+    } else if (port !== null) {
+      resolvedPort = port;
+    } else if (key && portByKey.has(key)) {
+      resolvedPort = portByKey.get(key);
     } else {
-      const key = stableDeviceKey(device);
-      if (key && portByKey.has(key)) {
-        resolvedPort = portByKey.get(key);
+      const hostPorts = portsByHost.get(host);
+      if (hostPorts && hostPorts.size === 1) {
+        resolvedPort = hostPorts.values().next().value;
+      }
+    }
+
+    let resolvedType = device.device_type;
+    if (resolvedType === 'Unknown Divoom Device') {
+      if (key && typeByKey.has(key)) {
+        resolvedType = typeByKey.get(key)!;
       } else {
-        const hostPorts = portsByHost.get(host);
-        if (hostPorts && hostPorts.size === 1) {
-          resolvedPort = hostPorts.values().next().value;
+        const hostTypes = typesByHost.get(host);
+        if (hostTypes && hostTypes.size === 1) {
+          resolvedType = hostTypes.values().next().value!;
         }
       }
     }
 
     const formatted = formatDeviceAddress(host, resolvedPort);
-    return formatted === device.ip_address ? device : { ...device, ip_address: formatted };
+    return formatted === device.ip_address && resolvedType === device.device_type
+      ? device
+      : { ...device, ip_address: formatted, device_type: resolvedType };
   });
 }

@@ -25,6 +25,7 @@ const model = ref<string>(DEVICE_MODELS[0]);
 const name = ref('');
 const isAdding = ref(false);
 const error = ref('');
+const errorDetail = ref('');
 
 const trimmedIp = computed(() => ip.value.trim());
 const trimmedPort = computed(() => port.value.trim());
@@ -66,18 +67,23 @@ const resolvedAddress = computed(() => {
 });
 
 watch(addDialogVisible, (visible) => {
-  if (visible) error.value = '';
+  if (visible) {
+    error.value = '';
+    errorDetail.value = '';
+  }
 });
 
 async function submit() {
   if (!canSubmit.value || isAdding.value) return;
   isAdding.value = true;
   error.value = '';
+  errorDetail.value = '';
   const targetAddress = resolvedAddress.value;
   try {
     const result = await addDeviceByIp(targetAddress, model.value, name.value);
     if (result.status === 'unreachable') {
       error.value = t('addDevice.unreachable', { ip: targetAddress });
+      errorDetail.value = result.error ?? '';
       return;
     }
     ElMessage.success(
@@ -117,7 +123,7 @@ async function submit() {
         <el-input v-model="name" :placeholder="model" clearable />
       </el-form-item>
     </el-form>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+    <el-alert v-if="error" :title="error" :description="errorDetail || undefined" type="error" :closable="false" show-icon />
     <template #footer>
       <el-button @click="addDialogVisible = false">{{ t('common.cancel') }}</el-button>
       <el-button type="primary" :loading="isAdding" :disabled="!canSubmit" @click="submit">

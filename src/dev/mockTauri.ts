@@ -396,6 +396,21 @@ export function installTauriMock() {
         if (!answers(ip)) return 'unreachable';
         return tokenRequiredIps.has(ip) && !localTokens.has(ip) ? 'token_required' : 'online';
       }
+      case 'probe_device': {
+        await delay(300);
+        const ip = args.ipAddress as string;
+        if (!answers(ip)) {
+          const endpoint = ip.endsWith(':9000') ? 'divoom_api' : 'post';
+          return {
+            status: 'unreachable',
+            error: `Failed to send command: error sending request for url (http://${ip}/${endpoint})`,
+          };
+        }
+        return {
+          status: tokenRequiredIps.has(ip) && !localTokens.has(ip) ? 'token_required' : 'online',
+          error: null,
+        };
+      }
       case 'get_device_info':
         await delay(300);
         if (tokenRequiredIps.has(args.ipAddress as string) && !localTokens.has(args.ipAddress as string)) {

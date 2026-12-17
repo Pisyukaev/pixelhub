@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { DeviceStatus, DivoomDevice } from '../types/device';
+import type { DeviceStatus, DivoomDevice, ProbeResult } from '../types/device';
 import type {
   HotkeyRegistrationError,
   ProfileHotkeyBinding,
@@ -53,5 +53,15 @@ export const checkDevice = async (ipAddress: string): Promise<DeviceStatus> => {
   } catch (err) {
     console.error('Error checking device:', err);
     return 'unreachable';
+  }
+};
+
+/** Probes `ipAddress` once for manual adding and preserves any transport/HTTP error message. */
+export const probeDevice = async (ipAddress: string): Promise<ProbeResult> => {
+  try {
+    return await invoke<ProbeResult>('probe_device', { ipAddress });
+  } catch (err) {
+    console.error('Error probing device:', err);
+    return { status: 'unreachable', error: String(err) };
   }
 };

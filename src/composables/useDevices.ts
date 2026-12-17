@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 
-import { checkDevice } from '../api/common';
+import { probeDevice } from '../api/common';
 import type { DivoomDevice } from '../types/device';
 import { formatDeviceAddress, safeDecodeRouteId, splitDeviceAddress } from '../utils/device';
 import { forgetDevice, loadKnownDevices, rememberManualDevice } from '../utils/knownDevices';
@@ -56,11 +56,12 @@ async function scanWithRetry() {
 
 export type AddDeviceResult =
   | { status: 'added' | 'exists'; device: DivoomDevice }
-  | { status: 'unreachable' };
+  | { status: 'unreachable'; error?: string | null };
 
 /**
- * Adds a device by IP: it must answer on the LAN. If the cloud reports a device
- * at that IP, its record (model, id) is used; otherwise the given model and name.
+ * Adds a device by IP: it must answer on the LAN (no cloud connection required).
+ * Reuses cloud metadata if already scanned at that host, and runs a background
+ * cloud scan afterwards to reconcile device_id/MAC without blocking offline setups.
  */
 async function addDeviceByIp(ip: string, model: string, name: string): Promise<AddDeviceResult> {
   const { host, port } = splitDeviceAddress(ip.trim());
@@ -69,26 +70,36 @@ async function addDeviceByIp(ip: string, model: string, name: string): Promise<A
   const existing = devices.value.find((d) => d.ip_address === address);
   if (existing) return { status: 'exists', device: existing };
 
-  if ((await checkDevice(address)) === 'unreachable') return { status: 'unreachable' };
+  const probe = await probeDevice(address);
+  if (probe.status === 'unreachable') {
+    return { status: 'unreachable', error: probe.error };
+  }
 
-  await scanWithPreferredPorts({ [host]: port });
-  const scanned = devices.value.find((d) => d.ip_address === address && !d.remembered);
-  if (scanned) return { status: existing ? 'exists' : 'added', device: scanned };
-
-  const device: DivoomDevice = {
-    name: name.trim() || model,
-    mac_address: null,
-    device_type: model,
-    ip_address: address,
-    signal_strength: null,
-    is_connected: true,
-    device_id: null,
-    remembered: true,
-  };
-  rememberManualDevice(device);
-  devices.value = [...devices.value.filter((d) => d.ip_address !== address), device];
+  const sameHost = devices.value.find(
+    (d) => !d.remembered && d.ip_address && splitDeviceAddress(d.ip_address).host === host,
+  );
+  const device: DivoomDevice = sameHost
+    ? { ...sameHost, ip_address: address, is_connected: true }
+    : {
+        name: name.trim() || model,
+        mac_address: null,
+        device_type: model,
+        ip_address: address,
+        signal_strength: null,
+        is_connected: true,
+        device_id: null,
+        remembered: true,
+      };
+  if (!sameHost) rememberManualDevice(device);
+  devices.value = [
+    ...devices.value.filter(
+      (d) => d.ip_address !== address && (!sameHost || d.ip_address !== sameHost.ip_address),
+    ),
+    device,
+  ];
   // Settings saved for this IP before (e.g. when the cloud still reported it) apply again.
   void sendSavedScreens(address);
+  void scanWithPreferredPorts({ [host]: port });
   return { status: 'added', device };
 }
 

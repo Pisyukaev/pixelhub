@@ -13,6 +13,12 @@ export interface DivoomDevice {
 /** `DeviceStatus` in device_commands.rs: how the device answers on the LAN. */
 export type DeviceStatus = 'online' | 'token_required' | 'unreachable';
 
+/** `ProbeResult` in device_commands.rs: manual probe result with optional error detail. */
+export interface ProbeResult {
+  status: DeviceStatus;
+  error: string | null;
+}
+
 export interface NetworkSettings {
   ssid?: string;
   ip_address?: string;
