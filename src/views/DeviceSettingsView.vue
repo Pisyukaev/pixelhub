@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Monitor, SwitchButton, Operation, Picture, Odometer, Trophy, Delete } from '@element-plus/icons-vue';
+import { Monitor, SwitchButton, Operation, Picture, Odometer, Trophy, Timer, Delete } from '@element-plus/icons-vue';
 
 import DeviceScreensNow from '../components/times-gate/DeviceScreensNow.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
@@ -57,6 +57,7 @@ const tabs = computed(() => [
   { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
   // Game screens use the Times Gate's five-screen layout.
   ...(showScreens.value ? [{ key: 'games', label: t('device.tabs.games'), icon: Trophy }] : []),
+  { key: 'tools', label: t('device.tabs.tools'), icon: Timer },
 ]);
 
 async function handleForget() {

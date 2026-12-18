@@ -66,7 +66,8 @@ const answers = (ip: string) =>
 /** Commands that go to the device itself (not to the cloud or the PC). */
 const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
-  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
+  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'set_timer', 'set_stopwatch',
+  'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock',
 ]);
 
@@ -444,6 +445,21 @@ export function installTauriMock() {
         await delay(100);
         return null;
       }
+      case 'set_timer':
+      case 'set_noise_status':
+        await delay(100);
+        return null;
+      case 'set_stopwatch': {
+        const status = Number(args.status);
+        if (!Number.isInteger(status) || status < 0 || status > 2) {
+          throw `Invalid stopwatch status ${String(args.status)}, expected 0..=2`;
+        }
+        await delay(100);
+        return null;
+      }
+      case 'exit_tool_mode':
+        await delay(300);
+        return null;
       case 'reboot_device':
       case 'upload_image_from_url':
       case 'upload_image_from_file':
