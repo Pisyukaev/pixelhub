@@ -27,6 +27,7 @@ const DEVICE_PREFIXES = {
   lcdIndependence: 'lcd_independence_',
   ambientLight: 'ambient_light_',
   powerSchedule: 'power_schedule_',
+  tools: 'tools_',
   token: 'local_token_',
 } as const;
 /** A running match's restore state and what the cloud showed: stale in a backup. */

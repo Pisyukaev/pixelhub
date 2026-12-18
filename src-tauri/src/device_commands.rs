@@ -121,6 +121,71 @@ pub async fn set_ambient_light(ip_address: String, light: AmbientLight) -> Resul
     .await
 }
 
+/// On a Times Gate, exiting Timer / Stopwatch requires entering the Noise
+/// Meter (`NoiseStatus: 1`), waiting for all 5 screens to switch, and then
+/// exiting it (`NoiseStatus: 0`). 300 ms was too short on hardware.
+const NOISE_EXIT_SETTLE_DELAY: Duration = Duration::from_millis(2800);
+
+#[tauri::command]
+pub async fn set_timer(
+    ip_address: String,
+    minute: u32,
+    second: u32,
+    running: bool,
+) -> Result<(), String> {
+    write(&ip_address, proto::set_timer(minute, second, running)).await
+}
+
+#[tauri::command]
+pub async fn set_stopwatch(ip_address: String, status: u8) -> Result<(), String> {
+    if status > 2 {
+        return Err(format!(
+            "Invalid stopwatch status {}, expected 0..=2",
+            status
+        ));
+    }
+    write(&ip_address, proto::set_stopwatch(status)).await
+}
+
+#[tauri::command]
+pub async fn set_noise_status(ip_address: String, enabled: bool) -> Result<(), String> {
+    write(&ip_address, proto::set_noise_status(enabled)).await
+}
+
+async fn exit_tool_mode_with_delay(
+    ip_address: &str,
+    is_times_gate: bool,
+    from_noise_meter: bool,
+    settle_delay: Duration,
+) -> Result<(), String> {
+    if from_noise_meter {
+        write(ip_address, proto::set_noise_status(false)).await
+    } else if is_times_gate {
+        write(ip_address, proto::set_noise_status(true)).await?;
+        if !settle_delay.is_zero() {
+            tokio::time::sleep(settle_delay).await;
+        }
+        write(ip_address, proto::set_noise_status(false)).await
+    } else {
+        write(ip_address, proto::set_channel_index(0)).await
+    }
+}
+
+#[tauri::command]
+pub async fn exit_tool_mode(
+    ip_address: String,
+    is_times_gate: bool,
+    from_noise_meter: bool,
+) -> Result<(), String> {
+    exit_tool_mode_with_delay(
+        &ip_address,
+        is_times_gate,
+        from_noise_meter,
+        NOISE_EXIT_SETTLE_DELAY,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +348,135 @@ mod tests {
     #[test]
     fn device_status_is_snake_case_in_js() {
         assert_eq!(serde_json::to_value(DeviceStatus::TokenRequired).unwrap(), "token_required");
+    }
+
+    #[tokio::test]
+    async fn tool_commands_send_documented_payloads() {
+        let s = device_expecting(json!({
+            "Command": "Tools/SetTimer",
+            "Minute": 25,
+            "Second": 0,
+            "Status": 1
+        }))
+        .await;
+        set_timer(host(&s), 25, 0, true).await.unwrap();
+
+        let s = device_expecting(json!({
+            "Command": "Tools/SetTimer",
+            "Minute": 0,
+            "Second": 0,
+            "Status": 0
+        }))
+        .await;
+        set_timer(host(&s), 0, 0, false).await.unwrap();
+
+        for status in 0..=2u8 {
+            let s = device_expecting(json!({
+                "Command": "Tools/SetStopWatch",
+                "Status": status
+            }))
+            .await;
+            set_stopwatch(host(&s), status).await.unwrap();
+        }
+
+        let s = device_expecting(json!({
+            "Command": "Tools/SetNoiseStatus",
+            "NoiseStatus": 1
+        }))
+        .await;
+        set_noise_status(host(&s), true).await.unwrap();
+
+        let s = device_expecting(json!({
+            "Command": "Tools/SetNoiseStatus",
+            "NoiseStatus": 0
+        }))
+        .await;
+        set_noise_status(host(&s), false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_stopwatch_rejects_invalid_status_without_sending() {
+        let err = set_stopwatch("127.0.0.1:9".into(), 3).await.unwrap_err();
+        assert!(err.contains("Invalid stopwatch status 3"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn exit_tool_mode_branches() {
+        // 1. From noise meter: sends only NoiseStatus: 0.
+        let s = device_expecting(json!({
+            "Command": "Tools/SetNoiseStatus",
+            "NoiseStatus": 0
+        }))
+        .await;
+        exit_tool_mode_with_delay(&host(&s), true, true, Duration::ZERO)
+            .await
+            .unwrap();
+
+        // 2. Times Gate from timer/stopwatch: sends NoiseStatus: 1 then 0.
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/post"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "error_code": 0 })))
+            .expect(2)
+            .mount(&s)
+            .await;
+        exit_tool_mode_with_delay(&host(&s), true, false, Duration::ZERO)
+            .await
+            .unwrap();
+        let requests = s.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(
+            first,
+            json!({ "Command": "Tools/SetNoiseStatus", "NoiseStatus": 1 })
+        );
+        assert_eq!(
+            second,
+            json!({ "Command": "Tools/SetNoiseStatus", "NoiseStatus": 0 })
+        );
+
+        // 3. Non-Times Gate: sends Channel/SetIndex: 0.
+        let s = device_expecting(json!({
+            "Command": "Channel/SetIndex",
+            "SelectIndex": 0
+        }))
+        .await;
+        exit_tool_mode_with_delay(&host(&s), false, false, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+
+    /// Manual check on a real Times Gate. Exercises the compiled Rust tool
+    /// commands in sequence and restores normal dials via `exit_tool_mode`.
+    ///
+    /// Set `DIVOOM_TEST_IP=192.168.1.147` and optionally `DIVOOM_TOOL_STEP`
+    /// (`timer` | `timer_stop` | `stopwatch` | `stopwatch_pause` | `stopwatch_resume` |
+    ///  `stopwatch_reset` | `noise_on` | `noise_off` | `exit`).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn tools_on_device() {
+        dotenvy::dotenv().ok();
+        let ip = std::env::var("DIVOOM_TEST_IP").expect("set DIVOOM_TEST_IP");
+        let token = std::env::var("DIVOOM_LOCAL_TOKEN")
+            .ok()
+            .and_then(|t| t.trim().parse().ok());
+        crate::divoom_api::set_local_token(&ip, token);
+
+        let step = std::env::var("DIVOOM_TOOL_STEP").unwrap_or_else(|_| "exit".into());
+        match step.as_str() {
+            "timer" => set_timer(ip, 1, 30, true).await.unwrap(),
+            "pomodoro" => set_timer(ip, 25, 0, true).await.unwrap(),
+            "timer_stop" => set_timer(ip, 0, 0, false).await.unwrap(),
+            "stopwatch" => set_stopwatch(ip, 1).await.unwrap(),
+            "stopwatch_pause" => set_stopwatch(ip, 0).await.unwrap(),
+            "stopwatch_resume" => set_stopwatch(ip, 1).await.unwrap(),
+            "stopwatch_reset" => set_stopwatch(ip, 2).await.unwrap(),
+            "noise_on" => set_noise_status(ip, true).await.unwrap(),
+            "noise_off" => set_noise_status(ip, false).await.unwrap(),
+            "exit" => exit_tool_mode(ip, true, false).await.unwrap(),
+            other => panic!("unknown DIVOOM_TOOL_STEP: {}", other),
+        }
+        println!("Executed tool step: {}", step);
     }
 }
