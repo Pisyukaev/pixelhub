@@ -37,13 +37,14 @@ A Divoom device usually sits on the desk next to the computer, but it's set up f
 ## Features
 
 ### Screen editor (Times Gate)
-- Set a picture on each of the five 128×128 screens: from a file (PNG, JPG, GIF, BMP, WEBP) or a link.
-- Add text on top: fonts, size, alignment, drag it on the preview.
-- **Live values**: put `{cpu}`, `{gpu_temp}`, `{ram}` and others into a text, and the device redraws them every 2 seconds without flicker.
+- Set a picture or **animated GIF** on each of the five 128×128 screens: from a file (PNG, JPG, GIF, BMP, WEBP) or a link.
+- Add text on top: fonts, size, alignment, drag it on the preview. Static and live texts work over both still pictures and animated GIFs.
+- **Live values**: put `{cpu}`, `{gpu_temp}`, `{ram}`, power draw, clocks, VRAM, fan and liquid cooler pump speeds (`{fan_pump}`), network speed, time or date into a text, and the device redraws them every 2 seconds without flicker.
+- **Profiles**: save several sets of screens (along with brightness, ambient light and PC Monitor state) and switch between them on the device page, from the tray menu or with global hotkeys.
 - The preview shows exactly what the device will get. Screens are re-sent when the app starts.
 
 ### Game screens
-- **Dota 2**: when a match starts, the screens switch to your hero, gold, items, KDA and score. When it ends, your own screens and dials come back.
+- **Dota 2**: when a match starts, the screens switch to your animated hero portrait with live HP/MP bars, gold, items, KDA and score. When it ends, your own screens and dials come back.
 - Choose what each screen shows: start from a preset (Standard, Economy, Fight, Minimal) and change any screen to hero, gold, items, KDA, match, health and mana, farm (GPM / XPM) or the game clock. A screen set to "Don't change" keeps its dial or picture during the match.
 - Uses Valve's official Game State Integration: PixelHub writes the config into the game folder with one click. No memory reading, nothing that touches the game.
 - More games are planned.
@@ -67,12 +68,14 @@ See what each screen shows right now: dials picked in the Divoom app (with previ
 
 ### Device control
 - Brightness, screen on/off, mirror mode, 12/24-hour time, °C/°F, reboot.
+- **Brightness schedule & power saving**: set day and night brightness (or turn screens off at night) per device, and automatically turn screens off when the PC is locked, goes to sleep or turns its display off.
 - **Ambient light** (Times Gate): turn the light on or off, set its brightness, pick one of 12 effects and a color.
 - Online status of each device in the sidebar and on the home page. If the device doesn't accept a change, PixelHub tells you instead of failing silently.
 
 ### App
 - Finds your devices automatically through the Divoom cloud, or add one by its IP address. Devices are remembered, so they are listed and get their screens even when the Divoom cloud is down.
 - Follows a device to a new IP address (DHCP) and sends its settings and screens there.
+- **Backup & restore**: export all settings, profiles and stored screen pictures to a file and restore them on another PC or after a reinstall.
 - Tray mode, launch at startup, dark and light themes.
 - English and Russian.
 - Built-in updates.
