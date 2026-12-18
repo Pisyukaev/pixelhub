@@ -64,17 +64,35 @@ export const MAX_TEXT_SIZE = 64;
 /**
  * Placeholders for live values, typed into a screen text as `{key}`. Keys must
  * match `placeholder_value` in src-tauri/src/live_screen.rs. `sample` stands in
- * for the value in the editor preview.
+ * for the value in the editor preview; `group` splits the value menu.
+ * Power, clocks, VRAM and fans come from the sidecar (LibreHardwareMonitor).
  */
-export const LIVE_VALUES: { key: string; labelKey: string; sample: string }[] = [
-  { key: 'cpu', labelKey: 'cpu', sample: '42' },
-  { key: 'cpu_temp', labelKey: 'cpuTemp', sample: '55' },
-  { key: 'gpu', labelKey: 'gpu', sample: '37' },
-  { key: 'gpu_temp', labelKey: 'gpuTemp', sample: '61' },
-  { key: 'ram', labelKey: 'ram', sample: '48' },
-  { key: 'ram_used', labelKey: 'ramUsed', sample: '7.6' },
-  { key: 'ram_total', labelKey: 'ramTotal', sample: '15.9' },
-  { key: 'disk', labelKey: 'disk', sample: '63' },
+export const LIVE_VALUES: { key: string; labelKey: string; sample: string; group: string }[] = [
+  { key: 'cpu', labelKey: 'cpu', sample: '42', group: 'cpu' },
+  { key: 'cpu_temp', labelKey: 'cpuTemp', sample: '55', group: 'cpu' },
+  { key: 'cpu_power', labelKey: 'cpuPower', sample: '65', group: 'cpu' },
+  { key: 'cpu_clock', labelKey: 'cpuClock', sample: '4520', group: 'cpu' },
+  { key: 'gpu', labelKey: 'gpu', sample: '37', group: 'gpu' },
+  { key: 'gpu_temp', labelKey: 'gpuTemp', sample: '61', group: 'gpu' },
+  { key: 'gpu_power', labelKey: 'gpuPower', sample: '212', group: 'gpu' },
+  { key: 'gpu_clock', labelKey: 'gpuClock', sample: '2610', group: 'gpu' },
+  { key: 'vram', labelKey: 'vram', sample: '43', group: 'gpu' },
+  { key: 'vram_used', labelKey: 'vramUsed', sample: '5.1', group: 'gpu' },
+  { key: 'ram', labelKey: 'ram', sample: '48', group: 'memory' },
+  { key: 'ram_used', labelKey: 'ramUsed', sample: '7.6', group: 'memory' },
+  { key: 'ram_total', labelKey: 'ramTotal', sample: '15.9', group: 'memory' },
+  { key: 'disk', labelKey: 'disk', sample: '63', group: 'memory' },
+  { key: 'fan_cpu', labelKey: 'fanCpu', sample: '1180', group: 'fans' },
+  { key: 'fan_gpu', labelKey: 'fanGpu', sample: '1150', group: 'fans' },
+  { key: 'fan_case', labelKey: 'fanCase', sample: '840', group: 'fans' },
+  { key: 'fan_pump', labelKey: 'fanPump', sample: '2100', group: 'fans' },
+  { key: 'net_down', labelKey: 'netDown', sample: '12.4', group: 'network' },
+  { key: 'net_up', labelKey: 'netUp', sample: '0.8', group: 'network' },
+  { key: 'time', labelKey: 'time', sample: '21:05', group: 'clock' },
+  { key: 'time_us', labelKey: 'timeUs', sample: '9:05', group: 'clock' },
+  { key: 'date', labelKey: 'date', sample: '07.03', group: 'clock' },
+  { key: 'date_us', labelKey: 'dateUs', sample: '03/07', group: 'clock' },
+  { key: 'uptime', labelKey: 'uptime', sample: '2d 04:12', group: 'clock' },
 ];
 
 /**
@@ -87,8 +105,10 @@ export const DOTA2_VALUES: { key: string; sample: string }[] = [
   { key: 'dota_state', sample: 'Level 14' },
   { key: 'dota_hp', sample: '1320' },
   { key: 'dota_max_hp', sample: '1650' },
+  { key: 'dota_hp_bar', sample: '|'.repeat(46) },
   { key: 'dota_mana', sample: '610' },
   { key: 'dota_max_mana', sample: '900' },
+  { key: 'dota_mana_bar', sample: '|'.repeat(39) },
   { key: 'dota_gold', sample: '1820' },
   { key: 'dota_gpm', sample: '512' },
   { key: 'dota_xpm', sample: '640' },
@@ -129,8 +149,12 @@ export const LIVE_TEXT_HEIGHT = 16;
 /** ClockId of the "PC Monitor" dial (`PC_MONITOR_CLOCK_ID` in divoom_protocol.rs). */
 export const PC_MONITOR_CLOCK_ID = 625;
 
+/**
+ * Text IDs available for a screen's texts. Starts at 1: the Times Gate ignores
+ * `TextId: 0` in `Draw/SendHttpItemList` (live values).
+ */
 export const TEXT_IDS: number[] = [
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
 ];
 
 export const commands = [

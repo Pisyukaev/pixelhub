@@ -22,3 +22,12 @@ export const selectLcdClock = (
   clockId: number,
 ): Promise<void> =>
   invoke('select_lcd_clock', { ipAddress, deviceId, lcdIndependence, lcdIndex, clockId });
+
+export const getCachedHeroGif = (hero: string): Promise<string | null> =>
+  invoke<string | null>('get_cached_hero_gif', { hero });
+
+export const fetchDota2HeroVideo = (hero: string): Promise<ArrayBuffer> =>
+  invoke<ArrayBuffer>('fetch_dota2_hero_video', { hero });
+
+export const encodeDota2HeroGif = (hero: string, frames: string[], delayMs: number): Promise<string> =>
+  invoke<string>('encode_dota2_hero_gif', { hero, frames, delayMs });

@@ -7,6 +7,7 @@ import { Refresh, SwitchButton, Sunny, CopyDocument, Clock, Histogram, Key } fro
 
 import SettingRow from '../components/ui/SettingRow.vue';
 import AmbientLightCard from '../components/times-gate/AmbientLightCard.vue';
+import PowerScheduleCard from '../components/times-gate/PowerScheduleCard.vue';
 import { useDevice } from '../composables/useDevice';
 import { useDevices, isTimesGate } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
@@ -165,6 +166,8 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
           <div v-else-if="!isLoadingSettings" class="placeholder app-muted">{{ t('control.notLoaded') }}</div>
         </div>
       </section>
+
+      <PowerScheduleCard v-if="deviceIp" :device-ip="deviceIp" />
 
       <AmbientLightCard v-if="showLight" :device-ip="deviceIp" />
 

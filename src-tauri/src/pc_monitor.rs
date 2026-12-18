@@ -242,6 +242,7 @@ mod tests {
             memory_total: 32,
             memory_used: 8,
             disks: vec![disk("C:\\", 62.0), disk("D:\\", 25.2)],
+            ..Default::default()
         }
     }
 

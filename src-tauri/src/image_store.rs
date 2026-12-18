@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager};
 
 const IMAGES_DIR: &str = "images";
 
-fn images_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn images_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map(|dir| dir.join(IMAGES_DIR))
@@ -58,7 +58,7 @@ fn mime_of_extension(ext: &str) -> Option<&'static str> {
 
 /// True for names this module makes (`<16 hex digits>.<ext>`). Anything else,
 /// such as a path, is refused, so a name from the webview can't reach other files.
-fn is_stored_name(name: &str) -> bool {
+pub fn is_stored_name(name: &str) -> bool {
     match name.split_once('.') {
         Some((hash, ext)) => {
             hash.len() == 16
@@ -72,16 +72,21 @@ fn is_stored_name(name: &str) -> bool {
 /// Copies the picture at `source` into `dir` and returns its stored name.
 pub fn store_in(dir: &Path, source: &Path) -> Result<String, String> {
     let bytes = fs::read(source).map_err(|e| format!("Can't read {}: {}", source.display(), e))?;
-    let format = image::guess_format(&bytes).map_err(|_| "The file is not a picture".to_string())?;
+    store_bytes(dir, &bytes)
+}
+
+/// Stores a picture's bytes in `dir` and returns its stored name.
+pub fn store_bytes(dir: &Path, bytes: &[u8]) -> Result<String, String> {
+    let format = image::guess_format(bytes).map_err(|_| "The file is not a picture".to_string())?;
     let (ext, _) = format_info(format).ok_or_else(|| format!("Unsupported image format: {:?}", format))?;
-    let name = format!("{:016x}.{}", content_hash(&bytes), ext);
+    let name = format!("{:016x}.{}", content_hash(bytes), ext);
 
     let target = dir.join(&name);
-    if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+    if fs::read(&target).ok().as_deref() != Some(bytes) {
         fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {}", dir.display(), e))?;
         // Written next to the target and renamed, so a crash never leaves half a picture.
         let partial = dir.join(format!("{}.part", name));
-        fs::write(&partial, &bytes).map_err(|e| format!("Can't write {}: {}", partial.display(), e))?;
+        fs::write(&partial, bytes).map_err(|e| format!("Can't write {}: {}", partial.display(), e))?;
         fs::rename(&partial, &target).map_err(|e| format!("Can't write {}: {}", target.display(), e))?;
     }
     Ok(name)

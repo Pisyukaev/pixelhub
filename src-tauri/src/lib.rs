@@ -1,14 +1,19 @@
 mod app_settings;
+mod backup;
 mod device_commands;
 mod dial_preview;
 mod divoom_api;
 mod divoom_protocol;
 mod dota2;
+mod dota2_hero;
+mod gif_frames;
 mod image_store;
 mod draw_commands;
 mod live_screen;
 mod models;
 mod pc_monitor;
+mod power_schedule;
+mod profile_hotkeys;
 mod screen_state;
 mod system_metrics;
 mod tray;
@@ -44,6 +49,8 @@ pub fn run() {
 
             system_metrics::setup_sidecar_service();
             tauri::async_runtime::spawn(dota2::start_gsi_server());
+            tauri::async_runtime::spawn(power_schedule::run());
+            power_schedule::watch_pc_state();
 
             tray::setup(app)?;
 
@@ -75,6 +82,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -94,6 +102,7 @@ pub fn run() {
             draw_commands::upload_image_from_url,
             draw_commands::upload_image_from_file,
             draw_commands::upload_image_data,
+            draw_commands::upload_animated_image,
             draw_commands::fetch_image_base64,
             draw_commands::get_lcd_info,
             draw_commands::activate_pc_monitor,
@@ -102,20 +111,30 @@ pub fn run() {
             image_store::store_screen_image,
             image_store::read_stored_image,
             image_store::prune_stored_images,
+            backup::export_backup,
+            backup::read_backup_file,
+            backup::restore_backup_images,
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
             screen_state::get_device_screens,
+            screen_state::clear_device_screens,
             dial_preview::get_dial_previews,
             dota2::get_dota2_status,
             dota2::get_dota2_setup,
             dota2::install_dota2_gsi_config,
+            dota2_hero::get_cached_hero_gif,
+            dota2_hero::fetch_dota2_hero_video,
+            dota2_hero::encode_dota2_hero_gif,
             system_metrics::get_system_metrics,
             pc_monitor::start_pc_monitor,
             pc_monitor::stop_pc_monitor,
             pc_monitor::get_pc_monitor_status,
+            power_schedule::set_power_schedule,
             app_settings::set_close_to_tray,
             app_settings::get_close_to_tray,
             tray::set_tray_labels,
+            tray::set_tray_profiles,
+            profile_hotkeys::sync_profile_hotkeys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

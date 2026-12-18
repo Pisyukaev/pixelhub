@@ -4,9 +4,11 @@ import type { ScreenConfigs } from '../types/screen';
 import { followDeviceIps, type IpMove } from '../utils/deviceIps';
 import { isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
 import { pushLocalToken } from '../utils/localToken';
+import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
 import { forgetDota2Device } from './useDota2';
 import { movePcMonitor } from './usePcMonitorSend';
+import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
 
 /**
  * Scans for devices and follows IP changes (utils/deviceIps.ts): settings are
@@ -24,6 +26,10 @@ export async function scanDevicesFollowingIps(options: { resendScreens: boolean 
   const moves = followDeviceIps(devices);
   rememberScannedDevices(devices);
   for (const move of moves) await applyMove(move, options.resendScreens);
+  if (moves.length > 0) {
+    void syncTrayProfiles();
+    void syncAllProfileHotkeys();
+  }
   if (options.resendScreens) {
     const moved = new Set(moves.map((m) => m.to));
     for (const device of firstSeen) {
@@ -52,6 +58,9 @@ async function applyMove({ from, to }: IpMove, resendScreens: boolean): Promise<
   // The token moved with the other settings; Rust keeps its copy by IP.
   await pushLocalToken(from);
   await pushLocalToken(to);
+  // The same for the power schedule: it stops at the old IP, starts at the new one.
+  await pushPowerSchedule(from);
+  await pushPowerSchedule(to);
   forgetDota2Device(from);
   movePcMonitor(from, to);
   if (resendScreens) await sendSavedScreens(to);

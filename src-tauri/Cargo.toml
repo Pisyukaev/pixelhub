@@ -1,6 +1,6 @@
 [package]
 name = "divoom-monitor"
-version = "1.0.2"
+version = "1.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -18,11 +18,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "~2.10", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2.10"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +33,9 @@ tokio = { version = "1", features = ["full"] }
 image = "0.24"
 base64 = "0.22"
 sysinfo = "0.30"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Backups: entries are stored without compression, so no codec features.
+zip = { version = "4", default-features = false }
 dotenvy = "0.15"
 aes = "0.8"
 cbc = "0.1"
@@ -43,3 +47,12 @@ wiremock = "0.6"
 [target.'cfg(target_os = "windows")'.dependencies]
 wmi = "0.13"
 nvml-wrapper = "0.9"
+# PC lock / sleep / display events for the power schedule (power_schedule.rs).
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
+    "Win32_UI_WindowsAndMessaging",
+] }

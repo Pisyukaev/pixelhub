@@ -66,7 +66,7 @@ const answers = (ip: string) =>
 /** Commands that go to the device itself (not to the cloud or the PC). */
 const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
-  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'upload_image_data', 'send_live_screen', 'send_pc_metrics',
+  'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock',
 ]);
 
@@ -86,6 +86,9 @@ let autostart = false;
 const jitter = (base: number, spread: number) =>
   Math.max(0, Math.min(100, base + (Math.random() - 0.5) * spread));
 
+/** Like jitter, without the 0–100 clamp: watts, MHz, RPM, bytes per second. */
+const around = (base: number, spread: number) => Math.max(0, base + (Math.random() - 0.5) * spread);
+
 function systemMetrics() {
   const gb = 1024 ** 3;
   return {
@@ -100,6 +103,18 @@ function systemMetrics() {
       { name: 'Data', mount_point: 'D:\\', total_space: 2000 * gb, available_space: 1500 * gb, used_space: 500 * gb, usage_percent: 25 },
     ],
     cpu_temperature_issue: null,
+    cpu_power: around(65, 20),
+    cpu_clock: around(4500, 300),
+    gpu_power: around(120, 60),
+    gpu_clock: around(2300, 300),
+    vram_used: around(5200, 400),
+    vram_total: 12227,
+    fan_cpu: around(1180, 80),
+    fan_gpu: around(1150, 60),
+    fan_case: around(840, 40),
+    fan_pump: around(2100, 60),
+    net_down: around(600_000, 500_000),
+    net_up: around(60_000, 50_000),
   };
 }
 
@@ -189,6 +204,20 @@ function mockTemplate(template: string): string {
     gpu: String(Math.round(m.gpu_usage)),
     gpu_temp: String(Math.round(m.gpu_temperature)),
     ram: String(Math.round((m.memory_used / m.memory_total) * 100)),
+    cpu_power: String(Math.round(m.cpu_power)),
+    cpu_clock: String(Math.round(m.cpu_clock)),
+    gpu_power: String(Math.round(m.gpu_power)),
+    gpu_clock: String(Math.round(m.gpu_clock)),
+    vram: String(Math.round((m.vram_used / m.vram_total) * 100)),
+    vram_used: (m.vram_used / 1024).toFixed(1),
+    fan_cpu: String(Math.round(m.fan_cpu)),
+    fan_gpu: String(Math.round(m.fan_gpu)),
+    fan_case: String(Math.round(m.fan_case)),
+    fan_pump: String(Math.round(m.fan_pump)),
+    net_down: ((m.net_down * 8) / 1e6).toFixed(1),
+    net_up: ((m.net_up * 8) / 1e6).toFixed(1),
+    time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+    date: new Date().toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
     ...dota2Status().values,
   };
   return template.replace(/\{([a-z_]+)\}/g, (_, key: string) => values[key] ?? (key.startsWith('dota_') ? '--' : '42'));
@@ -295,6 +324,58 @@ function stopPcLoop(ip: string) {
   if (pcStatus[ip]) Object.assign(pcStatus[ip], { running: false, next_send_at: null });
 }
 
+/** Minimal valid looping animated GIF89a (4 × 4, 2-color table per frame) for dev mock. */
+function mockAnimatedGifDataUrl(frameCount: number): string {
+  const bytes: number[] = [];
+  const push = (...vals: number[]) => bytes.push(...vals);
+  // Header + Logical Screen Descriptor (4x4, no GCT)
+  push(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 4, 0, 4, 0, 0x00, 0, 0);
+  // NETSCAPE2.0 looping extension (infinite)
+  push(0x21, 0xff, 11, ...Array.from('NETSCAPE2.0', (c) => c.charCodeAt(0)), 3, 1, 0, 0, 0);
+  const palette: [number, number, number][] = [
+    [124, 124, 240], [56, 189, 248], [52, 211, 153], [251, 191, 36], [244, 114, 182],
+  ];
+  for (let i = 0; i < frameCount; i++) {
+    const [r, g, b] = palette[i % palette.length];
+    // Graphic Control Extension: delay 20 (200 ms)
+    push(0x21, 0xf9, 4, 0x04, 20, 0, 0, 0);
+    // Image Descriptor (4x4, LCT of 2 colors)
+    push(0x2c, 0, 0, 0, 0, 4, 0, 4, 0, 0x80);
+    // Local Color Table (2 colors: dark bg, bright accent)
+    push(18, 20, 34, r, g, b);
+    // LZW min code size = 2, clear(4) + 16 pixels (alternating bg/accent) + eoi(5)
+    // Simple 2-bit uncompressed-ish stream: 16 identical pixels of index 1 -> LZW codes: 4, 1, 6, 7, 8, 9, 1, 5
+    const idx = i % 2 === 0 ? 1 : 0;
+    // Actually encode 4x4 = 16 pixels all of color `1` (each frame changes the LCT color!)
+    // Min code size 2 -> clear=4, eoi=5. 16 pixels of `1`:
+    // bit stream (LSB first, 3-bit codes): 4 (100), 1 (001), 6 (110), 7 (111), 8 (000 + next 4-bit)...
+    // Even simpler: clear(4) before every 4 pixels so code width stays 3 bits!
+    // 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 5 (21 codes * 3 bits = 63 bits = 8 bytes)
+    void idx;
+    const codes = [4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 4, 1, 1, 1, 1, 5];
+    const lzw: number[] = [];
+    let acc = 0;
+    let bits = 0;
+    for (const code of codes) {
+      acc |= code << bits;
+      bits += 3;
+      while (bits >= 8) {
+        lzw.push(acc & 0xff);
+        acc >>= 8;
+        bits -= 8;
+      }
+    }
+    if (bits > 0) lzw.push(acc & 0xff);
+    push(2, lzw.length, ...lzw, 0);
+  }
+  push(0x3b);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
+  }
+  return `data:image/gif;base64,${btoa(binary)}`;
+}
+
 export function installTauriMock() {
   mockWindows('main');
   const handle = async (cmd: string, payload: unknown): Promise<unknown> => {
@@ -331,8 +412,12 @@ export function installTauriMock() {
         return 0;
       case 'fetch_image_base64':
         // A browser can't download cross-origin images for a canvas; return a
-        // generated 128 × 128 gradient instead.
+        // generated 128 × 128 gradient (or an animated GIF for `.gif` URLs).
         await delay(200);
+        if (String(args.url ?? '').toLowerCase().includes('.gif')) {
+          const frames = String(args.url).toLowerCase().includes('long') ? 75 : 8;
+          return mockAnimatedGifDataUrl(frames);
+        }
         return mockImageDataUrl();
       case 'set_local_token':
         if (args.token == null) localTokens.delete(args.ipAddress as string);
@@ -370,6 +455,12 @@ export function installTauriMock() {
           kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
         });
         return null;
+      case 'upload_animated_image':
+        await delay(300);
+        setScreen(args.ipAddress as string, args.screenIndex as number, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return { total_frames: 10, sent_frames: 10, truncated: false };
       case 'send_live_screen':
         await delay(200);
         setScreen(args.ipAddress as string, args.screenIndex as number, {
@@ -432,6 +523,12 @@ export function installTauriMock() {
         await delay(300);
         dotaConfigInstalled = true;
         return `${(args.dotaPath as string | null) ?? 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta'}\\game\\dota\\cfg\\gamestate_integration\\gamestate_integration_divoom_monitor.cfg`;
+      case 'get_cached_hero_gif':
+        return null;
+      case 'fetch_dota2_hero_video':
+        throw new Error('Hero video is not mocked in browser dev mode');
+      case 'encode_dota2_hero_gif':
+        return (Array.isArray(args.frames) && typeof args.frames[0] === 'string') ? args.frames[0] : '';
       case 'get_live_screen_idle':
         return [0, 0, null, 0, 0];
       case 'select_lcd_clock':
@@ -442,13 +539,28 @@ export function installTauriMock() {
         return null;
       case 'set_tray_labels':
         return null;
+      case 'set_tray_profiles':
+        console.log('[mock] tray profiles', args.profiles);
+        return null;
+      case 'clear_device_screens':
+        return null;
+      case 'sync_profile_hotkeys':
+        console.log('[mock] profile hotkeys', args.bindings);
+        return [];
+      case 'plugin:event|listen':
+        return 0;
+      case 'plugin:event|unlisten':
+        return null;
+      case 'set_power_schedule':
+        console.log('[mock] power schedule', args.ipAddress, args.schedule);
+        return null;
       case 'get_close_to_tray':
         return closeToTray;
       case 'set_close_to_tray':
         closeToTray = Boolean(args.enabled);
         return null;
       case 'plugin:app|version':
-        return '1.0.2-dev';
+        return '1.1.0-dev';
       case 'plugin:autostart|is_enabled':
         return autostart;
       case 'plugin:autostart|enable':
@@ -460,8 +572,43 @@ export function installTauriMock() {
       case 'plugin:updater|check':
         await delay(500);
         return null;
-      case 'plugin:dialog|open':
+      case 'plugin:dialog|open': {
+        const filters = (args.options as { filters?: { extensions?: string[] }[] } | undefined)?.filters;
+        if (filters?.some((f) => f.extensions?.includes('zip'))) return 'mock-pixelhub-backup.zip';
         return null;
+      }
+      case 'plugin:dialog|save':
+        return 'mock-pixelhub-backup.zip';
+      case 'export_backup': {
+        const images = Array.isArray(args.images) ? (args.images as string[]) : [];
+        sessionStorage.setItem('__mock_backup', JSON.stringify({ settings: args.settings, images }));
+        return images.length;
+      }
+      case 'read_backup_file': {
+        const saved = sessionStorage.getItem('__mock_backup');
+        if (saved) return JSON.parse(saved);
+        return {
+          settings: JSON.stringify({
+            format: 'pixelhub-backup',
+            version: 1,
+            app_version: '1.0.2-dev',
+            created_at: new Date().toISOString(),
+            storage: {
+              known_devices: JSON.stringify([devices[0]]),
+              'divoom-monitor-theme': 'dark',
+              'pc_monitor_192.168.1.42': JSON.stringify({ enabled: true, lcdIndex: 0 }),
+            },
+            close_to_tray: true,
+          }),
+          images: [],
+        };
+      }
+      case 'restore_backup_images': {
+        const saved = sessionStorage.getItem('__mock_backup');
+        if (!saved) return 0;
+        const parsed = JSON.parse(saved) as { images?: string[] };
+        return parsed.images?.length ?? 0;
+      }
       case 'start_pc_monitor':
         startPcLoop(args.ipAddress as string, args.lcdIndex as number, (args.disk as string | null) ?? null,
           (sendArgs) => handle('send_pc_metrics', sendArgs));

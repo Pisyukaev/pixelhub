@@ -169,7 +169,7 @@ async function sendChanged(ip: string, screens: GameScreen[], signatures: string
 
 async function sendGameScreen(ip: string, screen: GameScreen): Promise<boolean> {
   try {
-    await sendScreen(ip, screen.config, screen.paint);
+    await sendScreen(ip, screen.config, screen.paint, screen.animatedBackground);
     return true;
   } catch (error) {
     console.error(`[Dota 2] Failed to send screen ${screen.config.screenIndex} to ${ip}:`, error);

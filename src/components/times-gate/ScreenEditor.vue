@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import { open } from '@tauri-apps/plugin-dialog';
-import { FolderOpened, Link, Delete, Picture, Plus, Odometer, ArrowDown } from '@element-plus/icons-vue';
+import { FolderOpened, Link, Delete, Picture, Plus, Odometer, ArrowDown, WarningFilled, Clock } from '@element-plus/icons-vue';
 import ScreenPreview from './ScreenPreview.vue';
 import TextElement from './TextElement.vue';
 import {
@@ -12,26 +13,35 @@ import {
   DEFAULT_TEXT_FONT,
   DEFAULT_TEXT_SIZE,
 } from '../../constants';
-import { SCREEN_SIZE, isLiveText, sendScreen, textBoxHeight } from '../../utils/screenRender';
+import { MAX_GIF_FRAMES, SCREEN_SIZE, isLiveText, sendScreen, textBoxHeight } from '../../utils/screenRender';
+import { renderPcMonitorPreview } from '../../utils/deviceScreenRender';
 import { storeLocalImage } from '../../utils/screenImages';
 import type { ScreenTile } from '../../composables/useDeviceScreensNow';
+import type { ScreenSlotMode } from '../../types/profile';
 import type { ScreenConfig, ScreenImage, TextElement as TextElementType } from '../../types/screen';
 
 const { t } = useI18n();
+const router = useRouter();
 
 const props = defineProps<{
   config: ScreenConfig;
+  deviceId: string;
   deviceIp: string;
   /** What the device shows on this screen now (useDeviceScreensNow). */
   deviceTile?: ScreenTile;
+  slotMode: ScreenSlotMode;
+  switchingMode?: boolean;
 }>();
 
 const emit = defineEmits<{
   'update:config': [config: ScreenConfig];
+  'change:slot-mode': [mode: ScreenSlotMode];
 }>();
 
 const imageUrlInput = ref('');
 const isLoadingImage = ref(false);
+const gifFrames = ref(0);
+const isGifShortened = computed(() => gifFrames.value > MAX_GIF_FRAMES);
 
 const localConfig = ref<ScreenConfig>(props.config);
 
@@ -227,8 +237,14 @@ function textLabel(text: TextElementType): string {
 }
 
 const isEmptyScreen = computed(() => !localConfig.value.image && localConfig.value.texts.length === 0);
-/** What the device shows now, drawn dimmed while this screen has nothing of its own. */
-const devicePicture = computed(() => (isEmptyScreen.value ? props.deviceTile?.picture ?? null : null));
+const fallbackPcMonitorPicture = renderPcMonitorPreview();
+/** What the device shows now, drawn dimmed while this screen has nothing of its own (full brightness for PC Monitor). */
+const devicePicture = computed(() => {
+  if (props.slotMode === 'pcMonitor') {
+    return props.deviceTile?.picture || fallbackPcMonitorPicture;
+  }
+  return isEmptyScreen.value ? props.deviceTile?.picture ?? null : null;
+});
 
 const imageSourceLabel = computed(() => {
   const image = localConfig.value.image;
@@ -247,9 +263,17 @@ const imageSourceTitle = computed(() => {
 <template>
   <section class="screen-editor app-card">
     <div class="preview-pane">
-      <ScreenPreview :config="localConfig" :scale="320" :selected-text="selectedText" :device-picture="devicePicture"
-        @update:text-position="handleUpdateTextPosition" @text-delete="handleRemoveText"
-        @text-click="selectText" />
+      <ScreenPreview
+        :config="localConfig"
+        :scale="320"
+        :selected-text="selectedText"
+        :device-picture="devicePicture"
+        :device-picture-dimmed="slotMode !== 'pcMonitor'"
+        @update:text-position="handleUpdateTextPosition"
+        @text-delete="handleRemoveText"
+        @text-click="selectText"
+        @gif-frames="gifFrames = $event"
+      />
       <span class="app-muted preview-caption">
         {{ t('screenEditor.screenPreview', { n: config.screenIndex + 1 }) }} · 128 × 128
       </span>
@@ -259,6 +283,49 @@ const imageSourceTitle = computed(() => {
     </div>
 
     <div class="controls-pane">
+      <div class="slot-mode-bar">
+        <span class="app-card-title">{{ t('screenEditor.modeTitle') }}</span>
+        <el-segmented
+          :model-value="slotMode"
+          :disabled="switchingMode"
+          :options="[
+            { label: t('screenEditor.modeDial'), value: 'dial' },
+            { label: t('screenEditor.modeCustom'), value: 'custom' },
+            { label: t('screenEditor.modePcMonitor'), value: 'pcMonitor' },
+          ]"
+          @change="(v) => emit('change:slot-mode', v as ScreenSlotMode)"
+        />
+      </div>
+
+      <div v-if="slotMode === 'dial'" class="mode-card">
+        <div class="mode-card-icon"><el-icon><Clock /></el-icon></div>
+        <div class="mode-card-title">{{ t('screenEditor.dialTitle') }}</div>
+        <p class="app-muted mode-card-desc">{{ t('screenEditor.dialDesc') }}</p>
+        <div class="mode-card-actions">
+          <el-button type="primary" plain :icon="Picture" :disabled="switchingMode"
+            @click="emit('change:slot-mode', 'custom')">
+            {{ t('screenEditor.switchToCustom') }}
+          </el-button>
+          <el-button :icon="Odometer" :disabled="switchingMode"
+            @click="emit('change:slot-mode', 'pcMonitor')">
+            {{ t('screenEditor.switchToPcMonitor') }}
+          </el-button>
+        </div>
+      </div>
+
+      <div v-else-if="slotMode === 'pcMonitor'" class="mode-card">
+        <div class="mode-card-icon pc"><el-icon><Odometer /></el-icon></div>
+        <div class="mode-card-title">{{ t('screenEditor.pcMonitorTitle') }}</div>
+        <p class="app-muted mode-card-desc">{{ t('screenEditor.pcMonitorDesc') }}</p>
+        <div class="mode-card-actions">
+          <el-button type="primary" plain :icon="Odometer"
+            @click="router.push(`/device/${deviceId}/system`)">
+            {{ t('screenEditor.openPcMonitorTab') }}
+          </el-button>
+        </div>
+      </div>
+
+      <template v-else>
       <div class="app-card-title">{{ t('screenEditor.image') }}</div>
 
       <div v-if="localConfig.image" class="current-image">
@@ -266,12 +333,22 @@ const imageSourceTitle = computed(() => {
           <Picture />
         </el-icon>
         <div class="current-text">
-          <div class="app-muted current-label">{{ t('screenEditor.current') }}</div>
+          <div class="app-muted current-label">
+            {{ t('screenEditor.current') }}
+            <span v-if="gifFrames > 1" class="gif-badge">
+              {{ t('screenEditor.gifBadge', { count: Math.min(gifFrames, MAX_GIF_FRAMES) }) }}
+            </span>
+          </div>
           <div class="current-source" :title="imageSourceTitle">{{ imageSourceLabel }}</div>
         </div>
         <el-tooltip :content="t('screenEditor.removeImage')" placement="top">
           <el-button :icon="Delete" text circle type="danger" @click="handleRemoveImage" />
         </el-tooltip>
+      </div>
+
+      <div v-if="localConfig.image && isGifShortened" class="gif-warning">
+        <el-icon class="gif-warning-icon"><WarningFilled /></el-icon>
+        <span>{{ t('screenEditor.gifShortened', { total: gifFrames, max: MAX_GIF_FRAMES }) }}</span>
       </div>
 
       <button class="dropzone" :disabled="isLoadingImage" @click="handleLoadLocalImage">
@@ -340,11 +417,72 @@ const imageSourceTitle = computed(() => {
           </div>
         </div>
       </div>
+      </template>
     </div>
   </section>
 </template>
 
 <style scoped>
+.slot-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 28px 20px;
+  border-radius: var(--app-radius);
+  border: 1px dashed var(--el-border-color);
+  background: var(--el-fill-color-lighter);
+}
+
+.mode-card-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 22px;
+}
+
+.mode-card-icon.pc {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.mode-card-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.mode-card-desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mode-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .section-divider {
   height: 1px;
   margin: 6px 0;
@@ -528,7 +666,40 @@ const imageSourceTitle = computed(() => {
 }
 
 .current-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 12px;
+}
+
+.gif-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gif-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--app-radius-sm);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.gif-warning-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--el-color-warning);
 }
 
 .current-source {

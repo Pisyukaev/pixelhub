@@ -17,12 +17,15 @@ const props = defineProps<{
    * while this screen has nothing of its own; sending the screen replaces it.
    */
   devicePicture?: string | null;
+  /** Set to false when `devicePicture` is an active widget (like PC Monitor) rather than a background dial. */
+  devicePictureDimmed?: boolean;
 }>();
 
 const emit = defineEmits<{
   'update:text-position': [textId: number, x: number, y: number];
   'text-click': [textId: number | null];
   'text-delete': [textId: number];
+  'gif-frames': [frames: number];
 }>();
 
 const { t } = useI18n();
@@ -31,8 +34,11 @@ const previewSize = computed(() => props.scale || 400);
 const scaleFactor = computed(() => previewSize.value / SCREEN_SIZE);
 
 // The preview shows the exact picture that is sent to the device
-// (utils/screenRender.ts); text handles are drawn on top of it.
+// (utils/screenRender.ts); text handles are drawn on top of it. For animated
+// GIFs, `animatedGif` plays natively underneath a transparent text overlay
+// (`rendered`) so dragging texts never restarts the animation.
 const rendered = ref<string | null>(null);
+const animatedGif = ref<string | null>(null);
 const imageError = ref<string | null>(null);
 const isEmpty = computed(() => !props.config.image && props.config.texts.length === 0);
 
@@ -43,16 +49,24 @@ async function render() {
   const seq = ++renderSeq;
   if (isEmpty.value) {
     rendered.value = null;
+    animatedGif.value = null;
     imageError.value = null;
+    emit('gif-frames', 0);
     return;
   }
   try {
     const result = await renderScreen(props.config);
     if (seq !== renderSeq) return; // a newer render started meanwhile
-    rendered.value = result.dataUrl;
+    animatedGif.value = result.animatedGifUrl;
+    rendered.value = result.dataUrl || null;
     imageError.value = result.imageError;
+    emit('gif-frames', result.gifFrames);
   } catch (e) {
-    if (seq === renderSeq) imageError.value = String(e);
+    if (seq === renderSeq) {
+      animatedGif.value = null;
+      imageError.value = String(e);
+      emit('gif-frames', 0);
+    }
   }
 }
 
@@ -183,9 +197,13 @@ onUnmounted(() => {
     height: `${previewSize}px`,
   }">
     <div class="preview-background" @click="emit('text-click', null)">
-      <img v-if="rendered" :src="rendered" alt="Screen preview" class="preview-image" draggable="false" />
-      <img v-else-if="devicePicture" :src="devicePicture" alt="" class="preview-image device-picture"
-        draggable="false" />
+      <template v-if="animatedGif || rendered">
+        <img v-if="animatedGif" :src="animatedGif" alt="Screen preview" class="preview-image preview-gif"
+          draggable="false" />
+        <img v-if="rendered" :src="rendered" alt="Screen preview" class="preview-image" draggable="false" />
+      </template>
+      <img v-else-if="devicePicture" :src="devicePicture" alt="" class="preview-image"
+        :class="{ 'device-picture': devicePictureDimmed !== false }" draggable="false" />
       <div v-else class="empty-background">
         <span v-if="!compact">128 × 128</span>
       </div>
@@ -256,6 +274,12 @@ onUnmounted(() => {
   height: 100%;
   /* Show the 128 × 128 picture as the LCD will: sharp pixels, no blur. */
   image-rendering: pixelated;
+}
+
+.preview-gif {
+  object-fit: cover;
+  object-position: center;
+  background-color: #000;
 }
 
 .device-picture {

@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { getDeviceScreens, getDialPreviews } from '../api/times-gate';
 import { PC_MONITOR_CLOCK_ID } from '../constants';
 import type { DeviceScreen, DialPreviews, WholeDial } from '../types/screen';
-import { renderDeviceScreen } from '../utils/deviceScreenRender';
+import { renderDeviceScreen, renderPcMonitorPreview } from '../utils/deviceScreenRender';
 
 /**
  * The five Times Gate screens as they are on the device now, for the
@@ -252,13 +252,21 @@ export function useDeviceScreensNow(ip: Ref<string>) {
       // When a dial was last put on this screen in the Divoom app.
       const dialChangedAt = whole ? whole.selected_at : (feed.value.dialState.value?.changedAt[i] ?? 0);
       // A dial the app selected (PC Monitor, dials put back after a game) is
-      // shown from the cloud like any other; the app only adds pictures.
-      const appContent = app && app.screen.kind !== 'dial' ? app : null;
+      // shown from the cloud like any other; the app only adds pictures —
+      // except PC Monitor, which has no cloud preview and may just have been
+      // activated by PixelHub before the cloud poll catches up.
+      const appContent =
+        app && (app.screen.kind !== 'dial' || app.screen.clock_id === PC_MONITOR_CLOCK_ID) ? app : null;
 
       if (appContent && !(dialChangedAt > appContent.sentAt)) {
         return {
           picture: appContent.picture,
-          caption: appContent.screen.kind === 'live' ? t('deviceScreens.live') : t('deviceScreens.image'),
+          caption:
+            appContent.screen.kind === 'dial'
+              ? dialName(appContent.screen.clock_id ?? PC_MONITOR_CLOCK_ID)
+              : appContent.screen.kind === 'live'
+                ? t('deviceScreens.live')
+                : t('deviceScreens.image'),
           placeholder: '',
         };
       }
@@ -266,10 +274,13 @@ export function useDeviceScreensNow(ip: Ref<string>) {
         return { picture: whole.screens[i] ?? null, caption: whole.name, placeholder: t('deviceScreens.noPreview') };
       }
       if (dial && dial.clock_id) {
-        // No cloud preview for PC Monitor: draw the values the app pushes.
-        const pcFallback = !dial.image && app?.screen.kind === 'dial' && app.screen.clock_id === dial.clock_id
-          ? app.picture
-          : null;
+        // No cloud preview for PC Monitor: draw the values the app pushes, or a placeholder preview.
+        const pcFallback =
+          !dial.image && dial.clock_id === PC_MONITOR_CLOCK_ID
+            ? (app?.screen.kind === 'dial' && app.screen.clock_id === PC_MONITOR_CLOCK_ID
+                ? app.picture
+                : renderPcMonitorPreview())
+            : null;
         const caption = dial.select_index === 3
           ? t('deviceScreens.community')
           : dial.select_index === 1 && !dial.name
