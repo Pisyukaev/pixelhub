@@ -50,6 +50,92 @@ const localTokens = new Map<string, number>();
 };
 
 // A device on the LAN that the cloud doesn't report: add it by IP (192.168.1.99).
+// Mock Bluetooth devices for dev mode (browser without Tauri).
+// `__mockBtOff('11:22:33:44:55:66', true)` simulates a connection failure.
+const btPairedDevices = [
+  {
+    name: 'TimeBox-Evo',
+    address: '11:22:33:44:55:66',
+    is_connected: false,
+    is_divoom: true,
+    guessed_model: 'Timebox Evo',
+  },
+  {
+    name: 'Pixoo-Max',
+    address: 'AA:BB:CC:DD:EE:FF',
+    is_connected: false,
+    is_divoom: true,
+    guessed_model: 'Pixoo Max',
+  },
+  {
+    name: 'WH-1000XM5',
+    address: '22:33:44:55:66:77',
+    is_connected: true,
+    is_divoom: false,
+    guessed_model: 'Timebox Evo',
+  },
+];
+const btState = new Map<string, {
+  connected: boolean;
+  brightness: number;
+  channel: number;
+  lastError: string | null;
+  lastTxHex: string | null;
+  lastRxHex: string | null;
+  connectChannel: string | null;
+}>();
+const btOfflineMacs = new Set<string>();
+Object.assign(window as unknown as Record<string, unknown>, {
+  __mockBtOff: (mac: string, off: boolean) => {
+    const upper = mac.toUpperCase();
+    if (off) btOfflineMacs.add(upper); else btOfflineMacs.delete(upper);
+  },
+});
+
+function getBtSlot(address: string) {
+  const mac = address.toUpperCase();
+  let slot = btState.get(mac);
+  if (!slot) {
+    slot = {
+      connected: false,
+      brightness: 70,
+      channel: 0,
+      lastError: null,
+      lastTxHex: null,
+      lastRxHex: null,
+      connectChannel: null,
+    };
+    btState.set(mac, slot);
+  }
+  return { mac, slot };
+}
+
+function btDiag(address: string) {
+  const { mac, slot } = getBtSlot(address);
+  return {
+    platform_supported: true,
+    connected: slot.connected,
+    address: mac,
+    last_error: slot.lastError,
+    last_tx_hex: slot.lastTxHex,
+    last_rx_hex: slot.lastRxHex,
+    connect_channel: slot.connectChannel,
+  };
+}
+
+function ensureMockBtConnected(address: string) {
+  const { mac, slot } = getBtSlot(address);
+  if (btOfflineMacs.has(mac)) {
+    slot.connected = false;
+    slot.lastError = `Could not open RFCOMM connection to ${mac} (SDP WSA error 10064, ch 1 WSA error 10064). Ensure the device is powered on and not connected to the Divoom phone app.`;
+    throw slot.lastError;
+  }
+  slot.connected = true;
+  slot.connectChannel = 'SPP (SDP)';
+  slot.lastError = null;
+  return slot;
+}
+
 const lanOnlyIps = new Set(['192.168.1.99']);
 // `__mockCloudDown(true)`: the cloud is unreachable (scan finds nothing, no LCD info);
 // remembered devices are still shown and answer on the LAN.
@@ -762,6 +848,87 @@ export function installTauriMock() {
         return null;
       case 'get_pc_monitor_status':
         return structuredClone(pcStatus);
+      case 'bt_is_supported':
+        return true;
+      case 'bt_list_paired_devices':
+        return structuredClone(btPairedDevices);
+      case 'bt_connect': {
+        ensureMockBtConnected(args.address as string);
+        return btDiag(args.address as string);
+      }
+      case 'bt_disconnect': {
+        const { slot } = getBtSlot(args.address as string);
+        slot.connected = false;
+        return null;
+      }
+      case 'bt_get_settings': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.lastTxHex = '01 03 00 46 49 00 02';
+        slot.lastRxHex = `01 0B 00 04 46 55 0${slot.channel} 00 00 00 00 00 ${slot.brightness.toString(16).toUpperCase().padStart(2, '0')} ...`;
+        return {
+          brightness: slot.brightness,
+          channel: slot.channel,
+          raw_hex: slot.lastRxHex,
+          got_reply: true,
+        };
+      }
+      case 'bt_set_brightness': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.brightness = Math.max(0, Math.min(100, Number(args.value)));
+        slot.lastTxHex = `01 04 00 74 ${slot.brightness.toString(16).toUpperCase().padStart(2, '0')} ... 02`;
+        slot.lastRxHex = '01 05 00 04 74 55 D2 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_set_channel': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.channel = Number(args.channel);
+        slot.lastTxHex = `01 04 00 45 0${slot.channel} ... 02`;
+        slot.lastRxHex = '01 05 00 04 45 55 A3 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_set_clock': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.channel = 0;
+        slot.lastTxHex = '01 0D 00 45 00 ... 02';
+        slot.lastRxHex = '01 05 00 04 45 55 A3 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_set_lighting': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.channel = 1;
+        slot.lastTxHex = '01 0A 00 45 01 ... 02';
+        slot.lastRxHex = '01 05 00 04 45 55 A3 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_set_temperature_mode': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.lastTxHex = args.fahrenheit ? '01 04 00 4C 01 51 00 02' : '01 04 00 4C 00 50 00 02';
+        slot.lastRxHex = '01 05 00 04 4C 55 AA 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_sync_time': {
+        const slot = ensureMockBtConnected(args.address as string);
+        slot.lastTxHex = '01 0A 00 18 ... 02';
+        slot.lastRxHex = '01 05 00 04 18 55 76 00 02';
+        return { ack_ok: true, rx_hex: slot.lastRxHex };
+      }
+      case 'bt_send_image': {
+        const slot = ensureMockBtConnected(args.address as string);
+        const size = Number(args.matrixSize) === 32 ? 32 : 16;
+        const isGif = String(args.imageData ?? '').includes('image/gif');
+        slot.lastTxHex = isGif ? '01 96 01 49 ... 02' : '01 0E 04 44 00 0A 0A 04 AA ... 02';
+        slot.lastRxHex = isGif ? '01 05 00 04 49 55 A7 00 02' : '01 05 00 04 44 55 A2 00 02';
+        return {
+          frames_sent: isGif ? 4 : 1,
+          total_frames: isGif ? 4 : 1,
+          truncated: false,
+          packets_sent: isGif ? 11 : 1,
+          matrix_size: size,
+          rx_hex: slot.lastRxHex,
+        };
+      }
+      case 'bt_get_diagnostic':
+        return btDiag(args.address as string);
       default:
         console.warn('[tauri-mock] unhandled command', cmd, args);
         return null;

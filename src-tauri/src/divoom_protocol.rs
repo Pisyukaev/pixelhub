@@ -7,7 +7,8 @@
 use serde_json::{json, Number, Value};
 
 use crate::models::{
-    CatalogDial, DeviceSettings, DivoomDevice, LcdIndependenceInfo, LcdInfo, LcdInfoResponse,
+    CatalogDial, DeviceSettings, DeviceTransport, DivoomDevice, LcdIndependenceInfo, LcdInfo,
+    LcdInfoResponse,
 };
 
 pub const CLOUD_BASE_URL: &str = "https://app.divoom-gz.com";
@@ -126,6 +127,7 @@ pub fn parse_device_list(json: &Value) -> Vec<DivoomDevice> {
             signal_strength: None,
             is_connected: true,
             device_id: d.get("DeviceId").and_then(Value::as_u64),
+            transport: DeviceTransport::Wifi,
         })
         .collect()
 }

@@ -137,6 +137,15 @@ fn prepare_frame(src: &RgbaImage, text_overlay: Option<&RgbaImage>, size: u32) -
     canvas
 }
 
+/// Decodes a static image (PNG, JPEG, WebP, BMP, single-frame GIF) and
+/// cover-crops it onto an opaque black `size × size` canvas.
+pub fn prepare_static_image(bytes: &[u8], size: u32) -> Result<RgbaImage, String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("Failed to decode image: {}", e))?
+        .to_rgba8();
+    Ok(prepare_frame(&img, None, size))
+}
+
 /// Decodes a GIF's frames (capped at `MAX_GIF_FRAMES`), cover-crops each to
 /// `size × size` on black, and composites `text_overlay` over every frame.
 pub fn decode_gif_frames(

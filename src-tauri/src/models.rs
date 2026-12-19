@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceTransport {
+    #[default]
+    Wifi,
+    Bluetooth,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DivoomDevice {
     pub name: String,
@@ -9,6 +17,8 @@ pub struct DivoomDevice {
     pub signal_strength: Option<i32>,
     pub is_connected: bool,
     pub device_id: Option<u64>,
+    #[serde(default)]
+    pub transport: DeviceTransport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

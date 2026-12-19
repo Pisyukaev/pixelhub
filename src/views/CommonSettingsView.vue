@@ -8,12 +8,13 @@ import { Refresh, SwitchButton, Sunny, CopyDocument, Clock, Histogram, Key } fro
 import SettingRow from '../components/ui/SettingRow.vue';
 import AmbientLightCard from '../components/times-gate/AmbientLightCard.vue';
 import PowerScheduleCard from '../components/times-gate/PowerScheduleCard.vue';
+import BluetoothControlView from '../components/bluetooth/BluetoothControlView.vue';
 import { useDevice } from '../composables/useDevice';
 import { useDevices, isTimesGate } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
 import { invokeCommand } from '../api/times-gate';
 import { commands } from '../constants';
-import { parseDeviceIp } from '../utils/device';
+import { isBluetoothRouteId, parseBluetoothAddress, parseDeviceIp } from '../utils/device';
 import { getLocalToken, isValidLocalToken, saveLocalToken } from '../utils/localToken';
 import type { DeviceSettings } from '../types/device';
 
@@ -21,6 +22,8 @@ const { t } = useI18n();
 const route = useRoute();
 
 const deviceId = computed(() => route.params.id as string);
+const btAddress = computed(() => parseBluetoothAddress(deviceId.value));
+const isBt = computed(() => isBluetoothRouteId(deviceId.value));
 const deviceIp = computed(() => parseDeviceIp(deviceId.value) ?? '');
 
 const { settings, isLoadingSettings, settingsError, tokenRequired, fetchDeviceSettings } = useDevice();
@@ -32,6 +35,7 @@ const device = computed(() => findByRouteId(deviceId.value));
 const showLight = computed(() => Boolean(deviceIp.value) && (!device.value || isTimesGate(device.value)));
 
 function reload() {
+  if (isBt.value) return;
   fetchDeviceSettings(deviceId.value);
 }
 
@@ -107,7 +111,8 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
 </script>
 
 <template>
-  <div class="control">
+  <BluetoothControlView v-if="btAddress" :address="btAddress" :device="device" />
+  <div v-else class="control">
     <el-alert v-if="settingsError" :title="settingsError" type="error" :closable="false" show-icon>
       <el-button size="small" @click="reload">{{ t('common.retry') }}</el-button>
     </el-alert>

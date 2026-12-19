@@ -47,9 +47,12 @@ wiremock = "0.6"
 [target.'cfg(target_os = "windows")'.dependencies]
 wmi = "0.13"
 nvml-wrapper = "0.9"
-# PC lock / sleep / display events for the power schedule (power_schedule.rs).
+# PC lock / sleep / display events for the power schedule (power_schedule.rs)
+# and Classic Bluetooth RFCOMM/SPP transport (bt_transport.rs).
 windows-sys = { version = "0.59", features = [
+    "Win32_Devices_Bluetooth",
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",

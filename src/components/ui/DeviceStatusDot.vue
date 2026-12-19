@@ -2,21 +2,23 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { useDeviceStatus } from '../../composables/useDeviceStatus';
+import { bluetoothStatusKey, useDeviceStatus } from '../../composables/useDeviceStatus';
 
 const props = defineProps<{
-  ip: string | null | undefined;
+  ip?: string | null;
+  btAddress?: string | null;
   /** Shows the status text next to the dot. */
   label?: boolean;
 }>();
 
 const { t } = useI18n();
-const status = useDeviceStatus(() => props.ip);
+const status = useDeviceStatus(() => (props.btAddress ? bluetoothStatusKey(props.btAddress) : props.ip));
 
 const CLASSES = {
   online: 'is-online',
   token_required: 'is-warning',
   unreachable: 'is-offline',
+  disconnected: 'is-offline',
   unknown: '',
 } as const;
 

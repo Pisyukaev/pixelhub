@@ -6,6 +6,7 @@ import { Refresh, ArrowRight, Search, Plus } from '@element-plus/icons-vue';
 import DeviceCardScreens from '../components/times-gate/DeviceCardScreens.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
 import { useDevices, getDeviceRouteId, isTimesGate } from '../composables/useDevices';
+import { isBluetoothDevice } from '../utils/device';
 
 const { t } = useI18n();
 const { devices, isScanning, hasScanned, scan, ensureScanned, openAddDevice } = useDevices();
@@ -45,15 +46,27 @@ onMounted(() => {
         <div class="device-body">
           <div class="device-title-row">
             <span class="device-name">{{ device.name }}</span>
-            <DeviceStatusDot :ip="device.ip_address" label class="card-status" />
+            <DeviceStatusDot
+              :ip="isBluetoothDevice(device) ? null : device.ip_address"
+              :bt-address="isBluetoothDevice(device) ? device.mac_address : null"
+              label
+              class="card-status"
+            />
           </div>
-          <div class="app-muted">{{ device.device_type }}</div>
+          <div class="device-type-row">
+            <span class="app-muted">{{ device.device_type }}</span>
+            <el-tag v-if="isBluetoothDevice(device)" size="small" effect="plain" round disable-transitions>Bluetooth</el-tag>
+          </div>
           <dl class="device-props">
-            <template v-if="device.ip_address">
+            <template v-if="isBluetoothDevice(device)">
+              <dt>BT</dt>
+              <dd class="app-mono">{{ device.mac_address || '—' }}</dd>
+            </template>
+            <template v-else-if="device.ip_address">
               <dt>IP</dt>
               <dd class="app-mono">{{ device.ip_address }}</dd>
             </template>
-            <template v-if="device.mac_address">
+            <template v-if="!isBluetoothDevice(device) && device.mac_address">
               <dt>MAC</dt>
               <dd class="app-mono">{{ device.mac_address }}</dd>
             </template>
@@ -81,6 +94,7 @@ onMounted(() => {
           <li>{{ t('home.hintAccount') }}</li>
           <li>{{ t('home.hintRetry') }}</li>
           <li>{{ t('home.hintManual') }}</li>
+          <li>{{ t('home.hintBluetooth') }}</li>
         </ul>
         <div class="header-actions">
           <el-button :icon="Plus" @click="openAddDevice">{{ t('home.addByIp') }}</el-button>
@@ -175,6 +189,17 @@ onMounted(() => {
 .device-name {
   font-size: 16px;
   font-weight: 600;
+}
+
+.device-type-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.device-type-row :deep(.el-tag) {
+  flex-shrink: 0;
 }
 
 .device-props {

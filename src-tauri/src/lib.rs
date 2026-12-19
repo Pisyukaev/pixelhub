@@ -1,9 +1,12 @@
 mod app_settings;
 mod backup;
+mod bt_commands;
+mod bt_transport;
 mod cs2;
 mod device_commands;
 mod dial_preview;
 mod divoom_api;
+mod divoom_bt;
 mod divoom_protocol;
 mod dota2;
 mod dota2_hero;
@@ -65,6 +68,7 @@ pub fn run() {
                             api.prevent_close();
                             let _ = window_clone.hide();
                         } else {
+                            bt_transport::disconnect_all();
                             system_metrics::stop_sidecar_service();
                             app_handle.exit(0);
                         }
@@ -141,9 +145,23 @@ pub fn run() {
             tray::set_tray_labels,
             tray::set_tray_profiles,
             profile_hotkeys::sync_profile_hotkeys,
+            bt_commands::bt_is_supported,
+            bt_commands::bt_list_paired_devices,
+            bt_commands::bt_connect,
+            bt_commands::bt_disconnect,
+            bt_commands::bt_get_settings,
+            bt_commands::bt_set_brightness,
+            bt_commands::bt_set_channel,
+            bt_commands::bt_set_clock,
+            bt_commands::bt_set_lighting,
+            bt_commands::bt_set_temperature_mode,
+            bt_commands::bt_sync_time,
+            bt_commands::bt_send_image,
+            bt_commands::bt_get_diagnostic,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 
+    bt_transport::disconnect_all();
     system_metrics::stop_sidecar_service();
 }

@@ -216,3 +216,14 @@ export const DEVICE_MODELS = [
   'Pixoo Max',
   'Pixoo Mini',
 ] as const;
+
+/** Classic Bluetooth Divoom models supported by `divoom_bt.rs` (16×16 or 32×32). */
+export const BT_DEVICE_MODELS = [
+  'Timebox Evo',
+  'Pixoo Max',
+  'Ditoo',
+  'Ditoo Plus',
+  'Ditoo Pro',
+  'Pixoo 16',
+  'Timebox Mini',
+] as const;

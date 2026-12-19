@@ -403,7 +403,11 @@ function allProfileIps(): string[] {
 
 /** Pushes all devices' profiles to the native tray menu. */
 export async function syncTrayProfiles(): Promise<void> {
-  const known = new Map(loadKnownDevices().map((d) => [d.ip_address, d.name]));
+  const known = new Map(
+    loadKnownDevices()
+      .filter((d): d is typeof d & { ip_address: string } => Boolean(d.ip_address))
+      .map((d) => [d.ip_address, d.name]),
+  );
   const entries: TrayProfileEntry[] = [];
   for (const ip of allProfileIps()) {
     const store = loadDeviceProfiles(ip);
