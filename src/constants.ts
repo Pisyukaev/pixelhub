@@ -126,6 +126,37 @@ export const DOTA2_VALUES: { key: string; sample: string }[] = [
 ];
 
 /**
+ * Counter-Strike 2 values for the game screens (utils/cs2Screens.ts). Keys must
+ * match VALUE_KEYS in src-tauri/src/cs2.rs; `sample` is shown in previews.
+ */
+export const CS2_VALUES: { key: string; sample: string }[] = [
+  { key: 'cs2_hp', sample: '82' },
+  { key: 'cs2_hp_bar', sample: '|'.repeat(47) },
+  { key: 'cs2_armor', sample: '95' },
+  { key: 'cs2_armor_bar', sample: '|'.repeat(54) },
+  { key: 'cs2_armor_type', sample: 'KEVLAR + HELM' },
+  { key: 'cs2_money', sample: '4350' },
+  { key: 'cs2_equip', sample: '5100' },
+  { key: 'cs2_weapon', sample: 'M4A1-S' },
+  { key: 'cs2_ammo', sample: '16/60' },
+  { key: 'cs2_ammo_clip', sample: '16' },
+  { key: 'cs2_ammo_reserve', sample: '60' },
+  { key: 'cs2_kills', sample: '14' },
+  { key: 'cs2_deaths', sample: '8' },
+  { key: 'cs2_assists', sample: '3' },
+  { key: 'cs2_mvps', sample: '2' },
+  { key: 'cs2_score', sample: '31' },
+  { key: 'cs2_round_kills', sample: '2' },
+  { key: 'cs2_ct', sample: '7' },
+  { key: 'cs2_t', sample: '4' },
+  { key: 'cs2_round', sample: '12' },
+  { key: 'cs2_map', sample: 'Mirage' },
+  { key: 'cs2_bomb', sample: '--' },
+  { key: 'cs2_phase', sample: 'LIVE' },
+  { key: 'cs2_timer', sample: '1:25' },
+];
+
+/**
  * Device fonts for live values, checked on a Times Gate. The device draws live
  * values itself, so only its own fonts can be used, and an id it lacks hangs
  * the whole screen on "loading...": don't add ids without trying them.

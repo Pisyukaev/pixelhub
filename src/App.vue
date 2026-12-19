@@ -7,7 +7,7 @@ import AddDeviceDialog from './components/layout/AddDeviceDialog.vue';
 import { setTrayLabels } from './api/common';
 import { sendConfigsToAllDevices } from './composables/useAutoSendConfig';
 import { startPcMonitorForAllDevices } from './composables/usePcMonitorSend';
-import { startDota2Watcher } from './composables/useDota2';
+import { startGamesWatcher } from './composables/useGames';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
 import { initProfileListeners, syncAllProfileHotkeys, syncTrayProfiles } from './composables/useScreenProfiles';
 import { syncLocalTokens } from './utils/localToken';
@@ -27,7 +27,7 @@ onMounted(async () => {
   syncPowerSchedules();
   startPcMonitorForAllDevices();
   sendConfigsToAllDevices();
-  startDota2Watcher();
+  startGamesWatcher();
   startDeviceStatusWatch();
   void initProfileListeners();
   void syncTrayProfiles();

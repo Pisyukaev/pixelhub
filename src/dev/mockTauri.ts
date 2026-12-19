@@ -119,12 +119,102 @@ function systemMetrics() {
   };
 }
 
-// Dota 2: run `__mockDota2(true)` in the console to start a match, `(false)` to end it.
+// Games: `__mockDota2(true)` / `__mockCs2(true)` start matches;
+// `__mockCs2Bomb('planted' | 'defusing' | 'defused' | 'exploded' | null)` sets the CS2 bomb state.
 let dotaConfigInstalled = false;
 let dotaMatchStart: number | null = null;
-(window as unknown as { __mockDota2: (on: boolean) => void }).__mockDota2 = (on) => {
-  dotaMatchStart = on ? Date.now() : null;
-};
+let cs2ConfigInstalled = false;
+let cs2MatchStart: number | null = null;
+let cs2BombState: string | null = null;
+Object.assign(window as unknown as Record<string, unknown>, {
+  __mockDota2: (on: boolean) => { dotaMatchStart = on ? Date.now() : null; },
+  __mockCs2: (on: boolean) => { cs2MatchStart = on ? Date.now() : null; },
+  __mockCs2Bomb: (state: string | null) => { cs2BombState = state; },
+});
+
+function cs2Status() {
+  const t = cs2MatchStart === null ? 0 : Math.floor((Date.now() - cs2MatchStart) / 1000);
+  const active = cs2MatchStart !== null;
+  const timerSecs = cs2BombState === 'planted' || cs2BombState === 'defusing'
+    ? Math.max(0, 40 - (t % 40))
+    : Math.max(0, 115 - (t % 115));
+  const timer = cs2BombState === 'defused'
+    ? 'DEFUSED'
+    : cs2BombState === 'exploded'
+      ? 'BOOM'
+      : `${Math.floor(timerSecs / 60)}:${String(timerSecs % 60).padStart(2, '0')}`;
+  const game = {
+    active,
+    map_name: active ? 'de_mirage' : '',
+    map_phase: active ? 'live' : null,
+    round: 11,
+    round_phase: active ? 'live' : null,
+    round_win_team: null,
+    ct_score: 7,
+    t_score: 4,
+    team: 'CT',
+    health: Math.max(15, 92 - (t % 30)),
+    armor: 95,
+    helmet: true,
+    defusekit: true,
+    flashed: 0,
+    money: 4350 + (t % 5) * 150,
+    equip_value: 5100,
+    round_kills: 2,
+    round_killhs: 1,
+    kills: 14 + Math.floor(t / 15),
+    deaths: 8,
+    assists: 3,
+    mvps: 2,
+    score: 31,
+    weapon: active ? 'weapon_m4a1_silencer' : '',
+    weapon_type: 'Rifle',
+    ammo_clip: Math.max(0, 20 - (t % 12)),
+    ammo_clip_max: 20,
+    ammo_reserve: 60,
+    bomb_state: cs2BombState,
+    timer_phase: cs2BombState === 'planted' ? 'bomb' : cs2BombState === 'defusing' ? 'defuse' : 'live',
+    timer_seconds: cs2BombState === 'defused' || cs2BombState === 'exploded' ? null : timerSecs,
+  };
+  const phase = cs2BombState === 'planted'
+    ? 'BOMB!'
+    : cs2BombState === 'defusing'
+      ? 'DEFUSING'
+      : cs2BombState === 'defused'
+        ? 'DEFUSED'
+        : cs2BombState === 'exploded'
+          ? 'BOOM'
+          : 'LIVE';
+  const values: Record<string, string> = active
+    ? {
+      cs2_hp: String(game.health),
+      cs2_hp_bar: '|'.repeat(Math.round((game.health / 100) * 57)),
+      cs2_armor: String(game.armor),
+      cs2_armor_bar: '|'.repeat(Math.round((game.armor / 100) * 57)),
+      cs2_armor_type: 'KEVLAR + HELM',
+      cs2_money: String(game.money),
+      cs2_equip: String(game.equip_value),
+      cs2_weapon: 'M4A1-S',
+      cs2_ammo: `${game.ammo_clip}/${game.ammo_reserve}`,
+      cs2_ammo_clip: String(game.ammo_clip),
+      cs2_ammo_reserve: String(game.ammo_reserve),
+      cs2_kills: String(game.kills),
+      cs2_deaths: String(game.deaths),
+      cs2_assists: String(game.assists),
+      cs2_mvps: String(game.mvps),
+      cs2_score: String(game.score),
+      cs2_round_kills: String(game.round_kills),
+      cs2_ct: String(game.ct_score),
+      cs2_t: String(game.t_score),
+      cs2_round: String(game.round + 1),
+      cs2_map: 'Mirage',
+      cs2_bomb: cs2BombState ? cs2BombState.toUpperCase() : '--',
+      cs2_phase: phase,
+      cs2_timer: timer,
+    }
+    : {};
+  return { listening: true, port: 47632, error: null, connected: true, game, values };
+}
 
 function dota2Status() {
   const t = dotaMatchStart === null ? 0 : Math.floor((Date.now() - dotaMatchStart) / 1000);
@@ -220,8 +310,10 @@ function mockTemplate(template: string): string {
     time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
     date: new Date().toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
     ...dota2Status().values,
+    ...cs2Status().values,
   };
-  return template.replace(/\{([a-z_]+)\}/g, (_, key: string) => values[key] ?? (key.startsWith('dota_') ? '--' : '42'));
+  return template.replace(/\{([a-z0-9_]+)\}/g, (_, key: string) =>
+    values[key] ?? (key.startsWith('dota_') || key.startsWith('cs2_') ? '--' : '42'));
 }
 
 function deviceScreens(ip: string) {
@@ -411,15 +503,38 @@ export function installTauriMock() {
         return mockImageDataUrl();
       case 'prune_stored_images':
         return 0;
-      case 'fetch_image_base64':
-        // A browser can't download cross-origin images for a canvas; return a
-        // generated 128 × 128 gradient (or an animated GIF for `.gif` URLs).
+      case 'fetch_image_base64': {
+        // A browser can't download cross-origin images for a canvas; proxy CS2
+        // weapon renders through Vite in dev and fall back to a gradient elsewhere.
+        const url = String(args.url ?? '');
+        let proxied: string | null = null;
+        if (url.startsWith('https://community.akamai.steamstatic.com/')) {
+          proxied = `/__dev_steam_econ${url.slice('https://community.akamai.steamstatic.com'.length)}`;
+        } else if (url.startsWith('https://raw.githubusercontent.com/ByMykel/counter-strike-image-tracker/')) {
+          proxied = `/__dev_cs2_assets${url.slice('https://raw.githubusercontent.com'.length)}`;
+        }
+        if (proxied) {
+          try {
+            const res = await fetch(proxied);
+            if (res.ok) {
+              const bytes = new Uint8Array(await res.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              }
+              return `data:${res.headers.get('content-type') || 'image/png'};base64,${btoa(binary)}`;
+            }
+          } catch {
+            // Fall through to generated gradient.
+          }
+        }
         await delay(200);
-        if (String(args.url ?? '').toLowerCase().includes('.gif')) {
-          const frames = String(args.url).toLowerCase().includes('long') ? 75 : 8;
+        if (url.toLowerCase().includes('.gif')) {
+          const frames = url.toLowerCase().includes('long') ? 75 : 8;
           return mockAnimatedGifDataUrl(frames);
         }
         return mockImageDataUrl();
+      }
       case 'set_local_token':
         if (args.token == null) localTokens.delete(args.ipAddress as string);
         else localTokens.set(args.ipAddress as string, args.token as number);
@@ -531,14 +646,27 @@ export function installTauriMock() {
         return null;
       case 'get_system_metrics':
         return systemMetrics();
-      case 'get_dota2_status':
-        return dota2Status();
-      case 'get_dota2_setup':
-        return { dota_path: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta', config_installed: dotaConfigInstalled };
-      case 'install_dota2_gsi_config':
+      case 'get_games_status':
+        return { dota2: dota2Status(), cs2: cs2Status() };
+      case 'get_game_setup':
+        if (args.game === 'cs2') {
+          return {
+            path: 'D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive',
+            config_installed: cs2ConfigInstalled,
+          };
+        }
+        return {
+          path: 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta',
+          config_installed: dotaConfigInstalled,
+        };
+      case 'install_game_gsi_config':
         await delay(300);
+        if (args.game === 'cs2') {
+          cs2ConfigInstalled = true;
+          return `${(args.gamePath as string | null) ?? 'D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive'}\\game\\csgo\\cfg\\gamestate_integration_divoom_monitor.cfg`;
+        }
         dotaConfigInstalled = true;
-        return `${(args.dotaPath as string | null) ?? 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta'}\\game\\dota\\cfg\\gamestate_integration\\gamestate_integration_divoom_monitor.cfg`;
+        return `${(args.gamePath as string | null) ?? 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta'}\\game\\dota\\cfg\\gamestate_integration\\gamestate_integration_divoom_monitor.cfg`;
       case 'get_cached_hero_gif':
         return null;
       case 'fetch_dota2_hero_video':

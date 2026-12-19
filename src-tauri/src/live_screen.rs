@@ -433,7 +433,7 @@ async fn cached_metrics() -> Option<SystemMetrics> {
 fn uses_metrics(template: &str) -> bool {
     template.split('{').skip(1).any(|part| {
         let key = part.split('}').next().unwrap_or(part);
-        !key.starts_with("dota_") && !CLOCK_KEYS.contains(&key)
+        !crate::gsi::is_game_placeholder(key) && !CLOCK_KEYS.contains(&key)
     })
 }
 
@@ -537,8 +537,8 @@ fn clock_value(key: &str, now: chrono::NaiveDateTime, uptime_secs: u64) -> Optio
 
 /// `None` for an unknown key; `Some(None)` when the value is unavailable.
 fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Option<String>> {
-    if key.starts_with("dota_") {
-        return crate::dota2::placeholder_value(key);
+    if crate::gsi::is_game_placeholder(key) {
+        return crate::gsi::placeholder_value(key);
     }
     if CLOCK_KEYS.contains(&key) {
         let now = chrono::Local::now().naive_local();
@@ -693,11 +693,14 @@ mod tests {
     #[test]
     fn game_placeholders_skip_metrics() {
         assert!(!uses_metrics("K {dota_kills}"));
+        assert!(!uses_metrics("HP {cs2_hp}"));
         assert!(uses_metrics("{dota_kills} {cpu}"));
+        assert!(uses_metrics("{cs2_hp} {cpu}"));
         assert!(!uses_metrics("plain"));
         assert!(!uses_metrics("{time} {date} {uptime}"));
         assert!(uses_metrics("{time} {net_down}"));
         assert_eq!(render_template("{dota_nope}", None), "{dota_nope}");
+        assert_eq!(render_template("{cs2_nope}", None), "{cs2_nope}");
     }
 
     #[test]

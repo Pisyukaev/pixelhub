@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { readFile } from '@tauri-apps/plugin-fs';
 
 import {
+  CS2_VALUES,
   DEFAULT_DEVICE_FONT,
   DEFAULT_TEXT_ALIGNMENT,
   DEFAULT_TEXT_FONT,
@@ -31,8 +32,8 @@ export const SCREEN_SIZE = 128;
 /** Maximum GIF frames sent to the device (matches `MAX_GIF_FRAMES` in Rust). */
 export const MAX_GIF_FRAMES = 60;
 
-const PLACEHOLDER = /\{([a-z_]+)\}/g;
-const SAMPLES = new Map([...LIVE_VALUES, ...DOTA2_VALUES].map((v) => [v.key, v.sample]));
+const PLACEHOLDER = /\{([a-z0-9_]+)\}/g;
+const SAMPLES = new Map([...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES].map((v) => [v.key, v.sample]));
 
 /** True if the text has at least one known placeholder such as `{cpu}`. */
 export function isLiveText(text: Pick<TextElement, 'content'>): boolean {
@@ -300,9 +301,9 @@ const DOTA_BAR_WIDTH = 116;
 function drawText(ctx: CanvasRenderingContext2D, text: TextElement, values?: Record<string, string>) {
   if (!text.content) return;
   const { font, content, canvasAlign, anchorX, y } = textLayout(text, values);
-  // `{dota_hp_bar}` / `{dota_mana_bar}` expand to `|` glyphs on the device (2 px each in font 4);
-  // draw a solid bar in the webview preview so proportions match the Times Gate LCD.
-  if (/^\{dota_(?:hp|mana)_bar\}$/.test(text.content.trim())) {
+  // `{dota_hp_bar}` / `{dota_mana_bar}` / `{cs2_hp_bar}` / `{cs2_armor_bar}` expand to `|` glyphs
+  // on the device (2 px each in font 4); draw a solid bar in the webview preview so proportions match.
+  if (/^\{(?:dota_(?:hp|mana)|cs2_(?:hp|armor))_bar\}$/.test(text.content.trim())) {
     const filled = (content.match(/\|/g) ?? []).length;
     if (filled === 0) return;
     const width = Math.min(DOTA_BAR_WIDTH, Math.round((filled / DOTA_BAR_SEGMENTS) * DOTA_BAR_WIDTH));

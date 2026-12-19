@@ -1,7 +1,20 @@
-import type { Dota2Game } from '../types/dota2';
-import type { ScreenConfig, TextElement } from '../types/screen';
+import type { Dota2Game } from '../types/games';
 import { drawHeroVitalsTracks, loadHeroPortraitGif } from './dota2HeroAnimation';
-import { loadScreenImage, SCREEN_SIZE, type ScreenPainter } from './screenRender';
+import {
+  drawCoverInto,
+  type GameScreen,
+  label,
+  live,
+  loadUrl,
+  normalizeLayout as normalizeGameLayout,
+  roundRect,
+  sameLayout,
+  verticalGradient,
+} from './gameScreenCanvas';
+import { SCREEN_SIZE, type ScreenPainter } from './screenRender';
+
+export type { GameScreen };
+export { sameLayout };
 
 /**
  * The Times Gate screens shown during a Dota 2 match. Each screen shows one
@@ -18,17 +31,8 @@ import { loadScreenImage, SCREEN_SIZE, type ScreenPainter } from './screenRender
  * placeholders that the device draws and refreshes itself (live_screen.rs),
  * so only a change of hero, items or team re-sends a picture.
  */
-export interface GameScreen {
-  config: ScreenConfig;
-  paint: ScreenPainter;
-  /** Optional animated GIF background (`data:image/gif;base64,...`); `null` falls back to `paint`. */
-  animatedBackground?: () => Promise<string | null>;
-  /** Changes when the background must be re-sent. */
-  signature: string;
-}
 
 const CDN = 'https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react';
-const LABEL_FONT = '"Segoe UI", Verdana, sans-serif';
 
 const COLORS = {
   gold: '#FFD34D',
@@ -53,74 +57,6 @@ export function heroImageUrl(hero: string): string {
 export function itemImageUrl(item: string): string {
   const name = item.replace(/^item_/, '');
   return `${CDN}/items/${name.startsWith('recipe_') ? 'recipe' : name}.png`;
-}
-
-/**
- * A value the device draws, starting at `x`: `font` is a DEVICE_FONTS id.
- * Always left-aligned: on a Times Gate (2026-11-27, webcam) type-23 texts
- * ignored `align: 2` and were drawn from the left edge of their area, so
- * "centered" values are placed by x for their usual length instead.
- */
-function live(
-  id: number,
-  content: string,
-  x: number,
-  y: number,
-  color: string,
-  font = 4,
-): TextElement {
-  return { id, content, x, y, deviceFont: font, color, alignment: 1 };
-}
-
-function label(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  color: string,
-  size = 9,
-  align: CanvasTextAlign = 'center',
-) {
-  ctx.font = `bold ${size}px ${LABEL_FONT}`;
-  ctx.fillStyle = color;
-  ctx.textAlign = align;
-  ctx.textBaseline = 'top';
-  ctx.fillText(text, x, y);
-}
-
-function verticalGradient(ctx: CanvasRenderingContext2D, top: string, bottom: string, y0 = 0, y1 = SCREEN_SIZE) {
-  const g = ctx.createLinearGradient(0, y0, 0, y1);
-  g.addColorStop(0, top);
-  g.addColorStop(1, bottom);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, y0, SCREEN_SIZE, y1 - y0);
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-/** Draws `img` into the box like CSS `object-fit: cover`. */
-function drawCoverInto(ctx: CanvasRenderingContext2D, img: HTMLImageElement, x: number, y: number, w: number, h: number) {
-  const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
-  const sw = w / scale;
-  const sh = h / scale;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, x, y, w, h);
-}
-
-async function loadUrl(url: string): Promise<HTMLImageElement | null> {
-  try {
-    return await loadScreenImage({ type: 'url', source: url });
-  } catch {
-    return null;
-  }
 }
 
 async function drawItemSlot(
@@ -276,7 +212,7 @@ function inventoryScreen(game: Dota2Game, screenIndex: number): GameScreen {
     config: {
       screenIndex,
       textIds: [],
-      // A live value also lets useDota2 notice when the device drops this screen.
+      // A live value also lets useGames notice when the device drops this screen.
       texts: [live(1, 'Gold {dota_gold}', 4, 1, COLORS.gold)],
     },
   };
@@ -477,15 +413,7 @@ export function presetLayout(preset: Dota2PresetId): Dota2Layout {
 
 /** A layout of exactly five entries; unknown widget ids become `null`. */
 export function normalizeLayout(layout: unknown): Dota2Layout | null {
-  if (!Array.isArray(layout)) return null;
-  return Array.from({ length: 5 }, (_, i) => {
-    const id = layout[i];
-    return (DOTA2_WIDGETS as readonly unknown[]).includes(id) ? (id as Dota2WidgetId) : null;
-  });
-}
-
-export function sameLayout(a: Dota2Layout, b: Dota2Layout): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
+  return normalizeGameLayout(layout, DOTA2_WIDGETS);
 }
 
 function buildWidget(widget: Dota2WidgetId, game: Dota2Game, heroName: string, screenIndex: number): GameScreen {
