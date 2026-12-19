@@ -5,10 +5,11 @@ import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Monitor, SwitchButton, Operation, Picture, Odometer, Trophy, Timer, Delete } from '@element-plus/icons-vue';
 
+import { btConnect, btDisconnect } from '../api/bluetooth';
 import DeviceScreensNow from '../components/times-gate/DeviceScreensNow.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
 import { useDevices, isTimesGate } from '../composables/useDevices';
-import { reportWriteFailure } from '../composables/useDeviceStatus';
+import { reportWriteFailure, setBluetoothStatus, useDeviceStatus, bluetoothStatusKey } from '../composables/useDeviceStatus';
 import {
   applyProfile,
   loadDeviceProfiles,
@@ -16,21 +17,25 @@ import {
   switchingProfileIps,
 } from '../composables/useScreenProfiles';
 import { invokeCommand } from '../api/times-gate';
-import { parseDeviceIp } from '../utils/device';
+import { isBluetoothDevice, isBluetoothRouteId, parseBluetoothAddress, parseDeviceIp } from '../utils/device';
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
-const { findByRouteId, hasScanned, forgetRemembered } = useDevices();
+const { findByRouteId, hasScanned, forgetRemembered, forgetBluetooth } = useDevices();
 
 const routeId = computed(() => route.params.id as string);
 const device = computed(() => findByRouteId(routeId.value));
-const deviceIp = computed(() => parseDeviceIp(routeId.value));
+const isBt = computed(() => isBluetoothDevice(device.value) || isBluetoothRouteId(routeId.value));
+const btAddress = computed(() => parseBluetoothAddress(routeId.value));
+const deviceIp = computed(() => (isBt.value ? null : parseDeviceIp(routeId.value)));
+const btStatus = useDeviceStatus(() => (btAddress.value ? bluetoothStatusKey(btAddress.value) : null));
+const btConnected = computed(() => btStatus.value === 'online');
 
-const title = computed(() => device.value?.name ?? deviceIp.value ?? decodeURIComponent(routeId.value));
+const title = computed(() => device.value?.name ?? btAddress.value ?? deviceIp.value ?? decodeURIComponent(routeId.value));
 
-// Screens editor is Times Gate specific; show it for unknown devices too until discovery finishes.
-const showScreens = computed(() => !hasScanned.value || !device.value || isTimesGate(device.value));
+// Screens editor is Times Gate specific; show it for unknown Wi-Fi devices too until discovery finishes.
+const showScreens = computed(() => !isBt.value && (!hasScanned.value || !device.value || isTimesGate(device.value)));
 
 // The screen editor shows what is on the device in its own strip.
 const showScreensNow = computed(() => showScreens.value && route.name !== 'DisplaySettings');
@@ -51,18 +56,54 @@ async function handleProfileSwitch(profileId: string) {
   }
 }
 
-const tabs = computed(() => [
-  { key: 'common', label: t('device.tabs.control'), icon: Operation },
-  ...(showScreens.value ? [{ key: 'display', label: t('device.tabs.screens'), icon: Picture }] : []),
-  { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
-  // Game screens use the Times Gate's five-screen layout.
-  ...(showScreens.value ? [{ key: 'games', label: t('device.tabs.games'), icon: Trophy }] : []),
-  { key: 'tools', label: t('device.tabs.tools'), icon: Timer },
-]);
+const tabs = computed(() => {
+  if (isBt.value) {
+    return [{ key: 'common', label: t('device.tabs.control'), icon: Operation }];
+  }
+  return [
+    { key: 'common', label: t('device.tabs.control'), icon: Operation },
+    ...(showScreens.value ? [{ key: 'display', label: t('device.tabs.screens'), icon: Picture }] : []),
+    { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
+    // Game screens use the Times Gate's five-screen layout.
+    ...(showScreens.value ? [{ key: 'games', label: t('device.tabs.games'), icon: Trophy }] : []),
+    { key: 'tools', label: t('device.tabs.tools'), icon: Timer },
+  ];
+});
+
+async function handleBtToggleConnect() {
+  if (!btAddress.value) return;
+  try {
+    if (btConnected.value) {
+      await btDisconnect(btAddress.value);
+      setBluetoothStatus(btAddress.value, 'disconnected');
+    } else {
+      const diag = await btConnect(btAddress.value);
+      setBluetoothStatus(btAddress.value, diag.connected ? 'online' : 'disconnected');
+    }
+  } catch (error) {
+    setBluetoothStatus(btAddress.value, 'unreachable');
+    ElMessage.error(String(error));
+  }
+}
 
 async function handleForget() {
   const current = device.value;
-  if (!current?.ip_address) return;
+  if (!current) return;
+  if (isBt.value && btAddress.value) {
+    try {
+      await ElMessageBox.confirm(t('device.forgetConfirm', { name: current.name }), t('device.forget'), {
+        confirmButtonText: t('device.forget'),
+        cancelButtonText: t('common.cancel'),
+        type: 'warning',
+      });
+    } catch {
+      return;
+    }
+    await forgetBluetooth(btAddress.value);
+    router.push('/');
+    return;
+  }
+  if (!current.ip_address) return;
   try {
     await ElMessageBox.confirm(t('device.forgetConfirm', { name: current.name }), t('device.forget'), {
       confirmButtonText: t('device.forget'),
@@ -106,11 +147,13 @@ async function handleReboot() {
         <div class="hero-title-row">
           <h1 class="app-page-title">{{ title }}</h1>
           <el-tag v-if="device" size="small" effect="plain" round>{{ device.device_type }}</el-tag>
+          <el-tag v-if="isBt" size="small" type="info" effect="plain" round>Bluetooth</el-tag>
         </div>
         <div class="hero-meta">
-          <DeviceStatusDot :ip="deviceIp" label class="meta-item" />
+          <DeviceStatusDot :ip="deviceIp" :bt-address="btAddress" label class="meta-item" />
           <span v-if="deviceIp" class="meta-item app-mono">{{ deviceIp }}</span>
-          <span v-if="device?.mac_address" class="meta-item app-mono">{{ device.mac_address }}</span>
+          <span v-if="btAddress" class="meta-item app-mono">{{ btAddress }}</span>
+          <span v-else-if="device?.mac_address" class="meta-item app-mono">{{ device.mac_address }}</span>
         </div>
       </div>
       <div class="hero-actions">
@@ -133,7 +176,10 @@ async function handleReboot() {
         <el-tooltip v-if="device?.remembered" :content="t('device.forgetHint')" placement="bottom">
           <el-button :icon="Delete" @click="handleForget">{{ t('device.forget') }}</el-button>
         </el-tooltip>
-        <el-button :icon="SwitchButton" :disabled="!deviceIp" @click="handleReboot">
+        <el-button v-if="isBt" :type="btConnected ? 'default' : 'primary'" @click="handleBtToggleConnect">
+          {{ btConnected ? t('bluetooth.disconnect') : t('bluetooth.connect') }}
+        </el-button>
+        <el-button v-else :icon="SwitchButton" :disabled="!deviceIp" @click="handleReboot">
           {{ t('device.reboot') }}
         </el-button>
       </div>

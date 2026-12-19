@@ -17,9 +17,17 @@ const POLL_MS = 5000;
 /** While the window is hidden (tray), checks are rarer. */
 const HIDDEN_POLL_MS = 30000;
 
-export type ShownDeviceStatus = DeviceStatus | 'unknown';
+export type ShownDeviceStatus = DeviceStatus | 'unknown' | 'disconnected';
 
-const statuses = ref<Record<string, DeviceStatus>>({});
+const statuses = ref<Record<string, DeviceStatus | 'disconnected'>>({});
+
+export function bluetoothStatusKey(mac: string): string {
+  return `bt:${mac.toUpperCase()}`;
+}
+
+export function setBluetoothStatus(mac: string, status: DeviceStatus | 'disconnected'): void {
+  statuses.value[bluetoothStatusKey(mac)] = status;
+}
 let timer: number | undefined;
 let running = false;
 let lastRound = 0;
@@ -56,7 +64,12 @@ async function checkAll(force = false): Promise<void> {
   lastRound = Date.now();
   try {
     const { devices } = useDevices();
-    const ips = new Set(devices.value.map((d) => d.ip_address).filter((ip): ip is string => !!ip));
+    const ips = new Set(
+      devices.value
+        .filter((d) => d.transport !== 'bluetooth')
+        .map((d) => d.ip_address)
+        .filter((ip): ip is string => !!ip),
+    );
     await Promise.all([...ips].map(check));
   } finally {
     running = false;
@@ -68,10 +81,16 @@ export function startDeviceStatusWatch(): void {
   if (timer !== undefined) return;
   const { devices } = useDevices();
   watch(
-    () => devices.value.map((d) => d.ip_address).join(','),
+    () =>
+      devices.value
+        .filter((d) => d.transport !== 'bluetooth')
+        .map((d) => d.ip_address)
+        .join(','),
     () => {
       for (const d of devices.value) {
-        if (d.ip_address && !(d.ip_address in statuses.value)) void check(d.ip_address);
+        if (d.transport !== 'bluetooth' && d.ip_address && !(d.ip_address in statuses.value)) {
+          void check(d.ip_address);
+        }
       }
     },
     { immediate: true }
@@ -101,11 +120,13 @@ export function reportWriteFailure(ip: string, error: unknown): void {
   });
 }
 
-export function deviceStatusOf(ip: string | null | undefined): ShownDeviceStatus {
-  return (ip && statuses.value[ip]) || 'unknown';
+export function deviceStatusOf(key: string | null | undefined): ShownDeviceStatus {
+  if (!key) return 'unknown';
+  if (key in statuses.value) return statuses.value[key];
+  return key.startsWith('bt:') ? 'disconnected' : 'unknown';
 }
 
-/** Reactive status of one device. */
-export function useDeviceStatus(ip: () => string | null | undefined) {
-  return computed(() => deviceStatusOf(ip()));
+/** Reactive status of one device (IP for Wi-Fi, or `bt:<MAC>` for Bluetooth). */
+export function useDeviceStatus(key: () => string | null | undefined) {
+  return computed(() => deviceStatusOf(key()));
 }

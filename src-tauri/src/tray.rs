@@ -134,6 +134,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             match id {
                 "show" => show_main_window(app),
                 "quit" => {
+                    crate::bt_transport::disconnect_all();
                     system_metrics::stop_sidecar_service();
                     app.exit(0);
                 }

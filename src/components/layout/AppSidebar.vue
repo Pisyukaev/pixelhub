@@ -5,6 +5,7 @@ import { Monitor, Refresh, Setting, Moon, Sunny, House, Plus } from '@element-pl
 
 import { useDevices, getDeviceRouteId } from '../../composables/useDevices';
 import { useTheme } from '../../composables/useTheme';
+import { isBluetoothDevice } from '../../utils/device';
 import BrandMark from './BrandMark.vue';
 import DeviceStatusDot from '../ui/DeviceStatusDot.vue';
 
@@ -53,9 +54,14 @@ onMounted(() => {
           <el-icon class="nav-icon"><Monitor /></el-icon>
           <span class="device-text nav-label">
             <span class="device-name">{{ device.name }}</span>
-            <span class="device-meta">{{ device.ip_address || device.device_type }}</span>
+            <span class="device-meta">
+              {{ isBluetoothDevice(device) ? device.mac_address || 'Bluetooth' : device.ip_address || device.device_type }}
+            </span>
           </span>
-          <DeviceStatusDot :ip="device.ip_address" />
+          <DeviceStatusDot
+            :ip="isBluetoothDevice(device) ? null : device.ip_address"
+            :bt-address="isBluetoothDevice(device) ? device.mac_address : null"
+          />
         </router-link>
 
         <div v-if="devices.length === 0" class="device-empty nav-label">

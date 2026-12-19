@@ -1,18 +1,36 @@
 import { ref } from 'vue';
 
+import { btDisconnect, btIsSupported, btListPairedDevices } from '../api/bluetooth';
 import { checkDevice } from '../api/common';
 import type { DivoomDevice } from '../types/device';
-import { forgetDevice, loadKnownDevices, rememberManualDevice } from '../utils/knownDevices';
+import { bluetoothRouteId, isBluetoothDevice } from '../utils/device';
+import {
+  forgetBluetoothDevice,
+  forgetDevice,
+  loadKnownDevices,
+  rememberBluetoothDevice,
+  rememberManualDevice,
+} from '../utils/knownDevices';
 import { scanDevicesFollowingIps, sendSavedScreens } from './useDeviceMoves';
 
 const MAX_AUTO_RETRIES = 3;
 const RETRY_DELAY_MS = 3000;
 
-/** Remembered devices missing from the scan. */
+/** Remembered devices missing from the scan (Wi-Fi by IP, Bluetooth by MAC). */
 function rememberedDevices(scanned: DivoomDevice[]): DivoomDevice[] {
-  const ips = new Set(scanned.map((d) => d.ip_address));
+  const ips = new Set(scanned.filter((d) => !isBluetoothDevice(d) && d.ip_address).map((d) => d.ip_address));
+  const macs = new Set(
+    scanned
+      .filter((d) => isBluetoothDevice(d) && d.mac_address)
+      .map((d) => d.mac_address!.toUpperCase()),
+  );
   return loadKnownDevices()
-    .filter((d) => !ips.has(d.ip_address))
+    .filter((d) => {
+      if (d.transport === 'bluetooth') {
+        return !d.mac_address || !macs.has(d.mac_address.toUpperCase());
+      }
+      return Boolean(d.ip_address) && !ips.has(d.ip_address);
+    })
     .map((d) => ({ ...d, signal_strength: null, is_connected: false, remembered: true }));
 }
 
@@ -23,15 +41,56 @@ const isScanning = ref(false);
 const hasScanned = ref(false);
 let initialScan: Promise<void> | null = null;
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function getDeviceRouteId(device: DivoomDevice): string {
+  if (isBluetoothDevice(device) && device.mac_address) {
+    return bluetoothRouteId(device.mac_address);
+  }
   return encodeURIComponent(device.ip_address || device.mac_address || device.name);
 }
 
-/** Scans the cloud; returns how many devices it reported. Whether each one answers is `useDeviceStatus.ts`. */
+/** Scans the cloud (and paired Classic Bluetooth Divoom devices when supported). */
 async function scan(): Promise<number> {
   isScanning.value = true;
   try {
-    const scanned = await scanDevicesFollowingIps({ resendScreens: true });
+    const wifiScanned = await scanDevicesFollowingIps({ resendScreens: true });
+    let btScanned: DivoomDevice[] = [];
+    try {
+      if (await btIsSupported()) {
+        const paired = await btListPairedDevices();
+        const knownByMac = new Map(
+          loadKnownDevices()
+            .filter((d) => d.transport === 'bluetooth' && d.mac_address)
+            .map((d) => [d.mac_address!.toUpperCase(), d]),
+        );
+        btScanned = paired
+          .filter((d) => d.is_divoom)
+          .map((d) => {
+            const mac = d.address.toUpperCase();
+            const saved = knownByMac.get(mac);
+            return {
+              name: saved?.name ?? d.name,
+              mac_address: mac,
+              device_type: saved?.device_type ?? d.guessed_model,
+              ip_address: null,
+              signal_strength: null,
+              is_connected: d.is_connected,
+              device_id: null,
+              transport: 'bluetooth' as const,
+            };
+          });
+      }
+    } catch (err) {
+      console.warn('Bluetooth paired device scan failed:', err);
+    }
+    const scanned = [...wifiScanned, ...btScanned];
     devices.value = [...scanned, ...rememberedDevices(scanned)];
     return scanned.length;
   } finally {
@@ -84,10 +143,48 @@ async function addDeviceByIp(ip: string, model: string, name: string): Promise<A
   return { status: 'added', device };
 }
 
-/** Removes a remembered device from the list. Its settings stay, for when it is found or added again. */
+/** Removes a remembered Wi-Fi device from the list. Its settings stay, for when it is found or added again. */
 function forgetRemembered(ip: string): void {
   forgetDevice(ip);
-  devices.value = devices.value.filter((d) => !(d.remembered && d.ip_address === ip));
+  devices.value = devices.value.filter((d) => !(d.remembered && !isBluetoothDevice(d) && d.ip_address === ip));
+}
+
+/** Adds (or updates) a paired Bluetooth Divoom device by MAC address. */
+function addBluetoothDevice(mac: string, model: string, name: string): DivoomDevice {
+  const upperMac = mac.toUpperCase();
+  const device: DivoomDevice = {
+    name: name.trim() || model,
+    mac_address: upperMac,
+    device_type: model,
+    ip_address: null,
+    signal_strength: null,
+    is_connected: false,
+    device_id: null,
+    transport: 'bluetooth',
+    remembered: true,
+  };
+  rememberBluetoothDevice(device);
+  devices.value = [
+    ...devices.value.filter(
+      (d) => !(isBluetoothDevice(d) && d.mac_address?.toUpperCase() === upperMac),
+    ),
+    device,
+  ];
+  return device;
+}
+
+/** Disconnects and forgets a Bluetooth device from the list. */
+async function forgetBluetooth(mac: string): Promise<void> {
+  const upperMac = mac.toUpperCase();
+  try {
+    await btDisconnect(upperMac);
+  } catch {
+    // Ignore disconnect errors when removing.
+  }
+  forgetBluetoothDevice(upperMac);
+  devices.value = devices.value.filter(
+    (d) => !(isBluetoothDevice(d) && d.mac_address?.toUpperCase() === upperMac),
+  );
 }
 
 const addDialogVisible = ref(false);
@@ -103,7 +200,8 @@ export function useDevices() {
 
   /** Reactive when called inside a computed/template. */
   function findByRouteId(routeId: string): DivoomDevice | null {
-    return devices.value.find((d) => getDeviceRouteId(d) === routeId) ?? null;
+    const target = safeDecode(routeId);
+    return devices.value.find((d) => safeDecode(getDeviceRouteId(d)) === target) ?? null;
   }
 
   return {
@@ -114,7 +212,9 @@ export function useDevices() {
     ensureScanned,
     findByRouteId,
     addDeviceByIp,
+    addBluetoothDevice,
     forgetRemembered,
+    forgetBluetooth,
     addDialogVisible,
     openAddDevice: () => {
       addDialogVisible.value = true;
