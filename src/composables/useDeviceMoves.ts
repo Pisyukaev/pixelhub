@@ -6,7 +6,7 @@ import { isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
 import { pushLocalToken } from '../utils/localToken';
 import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
-import { forgetDota2Device } from './useDota2';
+import { forgetGameDevice, hasPendingGameRestore } from './useGames';
 import { movePcMonitor } from './usePcMonitorSend';
 import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
 
@@ -42,8 +42,8 @@ export async function scanDevicesFollowingIps(options: { resendScreens: boolean 
 /** Sends the screens saved for the device at `ip`, if any. */
 export async function sendSavedScreens(ip: string): Promise<void> {
   // The game screens are on (or were, before a restart mid-match); the saved
-  // screens are put back when the match ends (useDota2.ts).
-  if (localStorage.getItem(`dota2_restore_${ip}`)) return;
+  // screens are put back when the match ends (useGames.ts).
+  if (hasPendingGameRestore(ip)) return;
   try {
     const stored = localStorage.getItem(`screen_configs_${encodeURIComponent(ip)}`);
     if (!stored) return;
@@ -61,7 +61,7 @@ async function applyMove({ from, to }: IpMove, resendScreens: boolean): Promise<
   // The same for the power schedule: it stops at the old IP, starts at the new one.
   await pushPowerSchedule(from);
   await pushPowerSchedule(to);
-  forgetDota2Device(from);
+  forgetGameDevice(from);
   movePcMonitor(from, to);
   if (resendScreens) await sendSavedScreens(to);
 }

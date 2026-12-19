@@ -1,5 +1,6 @@
 mod app_settings;
 mod backup;
+mod cs2;
 mod device_commands;
 mod dial_preview;
 mod divoom_api;
@@ -7,6 +8,7 @@ mod divoom_protocol;
 mod dota2;
 mod dota2_hero;
 mod gif_frames;
+mod gsi;
 mod image_store;
 mod draw_commands;
 mod live_screen;
@@ -48,7 +50,7 @@ pub fn run() {
             }
 
             system_metrics::setup_sidecar_service();
-            tauri::async_runtime::spawn(dota2::start_gsi_server());
+            gsi::start_all_gsi_servers();
             tauri::async_runtime::spawn(power_schedule::run());
             power_schedule::watch_pc_state();
 
@@ -123,9 +125,9 @@ pub fn run() {
             screen_state::get_device_screens,
             screen_state::clear_device_screens,
             dial_preview::get_dial_previews,
-            dota2::get_dota2_status,
-            dota2::get_dota2_setup,
-            dota2::install_dota2_gsi_config,
+            gsi::get_games_status,
+            gsi::get_game_setup,
+            gsi::install_game_gsi_config,
             dota2_hero::get_cached_hero_gif,
             dota2_hero::fetch_dota2_hero_video,
             dota2_hero::encode_dota2_hero_gif,

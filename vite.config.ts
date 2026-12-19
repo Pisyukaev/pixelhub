@@ -17,6 +17,18 @@ export default defineConfig(async () => ({
     port: 1420,
     strictPort: true,
     host: host || false,
+    proxy: {
+      "/__dev_steam_econ": {
+        target: "https://community.akamai.steamstatic.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/__dev_steam_econ/, ""),
+      },
+      "/__dev_cs2_assets": {
+        target: "https://raw.githubusercontent.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/__dev_cs2_assets/, ""),
+      },
+    },
     hmr: host
       ? {
           protocol: "ws",
