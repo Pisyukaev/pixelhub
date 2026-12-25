@@ -3,6 +3,7 @@
 //! Payload shapes live in `divoom_protocol.rs`.
 
 use std::collections::HashMap;
+use std::error::Error as _;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -10,13 +11,35 @@ use serde_json::Value;
 
 use crate::divoom_protocol::{
     check_cloud_response, check_device_response, device_post_url, get_5lcd_info_body,
-    parse_clock_catalogue, parse_device_list, parse_lcd_info, with_local_token, CLOUD_BASE_URL,
-    PATH_5LCD_INFO, PATH_CLOCK_LIST, PATH_FIND_DEVICE, PATH_WHOLE_CLOCK_LIST,
+    is_divoom_api_port, parse_clock_catalogue, parse_device_list, parse_lcd_info, with_local_token,
+    CLOUD_BASE_URL, PATH_5LCD_INFO, PATH_CLOCK_LIST, PATH_FIND_DEVICE, PATH_WHOLE_CLOCK_LIST,
 };
 use crate::models::{CatalogDial, DivoomDevice, LcdInfoResponse};
 
 pub const DEVICE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Minimum HTTP timeout for port 9000 (`/divoom_api`): offline Hardware 402
+/// firmware waits ~5 s for cloud sync before returning `"command timeout"`.
+pub const DIVOOM_API_TIMEOUT: Duration = Duration::from_secs(8);
 pub const CLOUD_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn effective_timeout(ip: &str, timeout: Duration) -> Duration {
+    if is_divoom_api_port(ip) {
+        timeout.max(DIVOOM_API_TIMEOUT)
+    } else {
+        timeout
+    }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(s) = source {
+        msg.push_str(": ");
+        msg.push_str(&s.to_string());
+        source = s.source();
+    }
+    msg
+}
 
 fn client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -60,7 +83,7 @@ pub async fn send_command_with_timeout(
     command: &Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    send_command_to_url(&device_post_url(ip), ip, command, timeout).await
+    send_command_to_url(&device_post_url(ip), ip, command, effective_timeout(ip, timeout)).await
 }
 
 async fn send_command_to_url(
@@ -74,7 +97,7 @@ async fn send_command_to_url(
         .json(&with_local_token(command, local_token(ip)))
         .send()
         .await
-        .map_err(|e| format!("Failed to send command: {}", e))?;
+        .map_err(|e| format!("Failed to send command: {}", format_reqwest_error(&e)))?;
 
     if !response.status().is_success() {
         return Err(format!("Command failed with status: {}", response.status()));
@@ -97,7 +120,7 @@ async fn cloud_post(base_url: &str, path: &str, body: Option<&Value>) -> Result<
     let response = request
         .send()
         .await
-        .map_err(|e| format!("Failed to request Divoom API: {}", e))?;
+        .map_err(|e| format!("Failed to request Divoom API: {}", format_reqwest_error(&e)))?;
 
     if !response.status().is_success() {
         return Err(format!("Divoom API returned status: {}", response.status()));
@@ -199,6 +222,49 @@ pub(crate) mod tests {
         assert_eq!(result["Brightness"], 55);
     }
 
+    #[test]
+    fn effective_timeout_raises_port_9000_only() {
+        assert_eq!(effective_timeout("192.168.200.10:9000", Duration::from_millis(500)), DIVOOM_API_TIMEOUT);
+        assert_eq!(effective_timeout("192.168.200.10:9000", Duration::from_millis(1500)), DIVOOM_API_TIMEOUT);
+        assert_eq!(effective_timeout("192.168.200.10:9000", Duration::from_secs(3)), DIVOOM_API_TIMEOUT);
+        assert_eq!(effective_timeout("192.168.200.10:9000", Duration::from_secs(10)), Duration::from_secs(10));
+        assert_eq!(effective_timeout("192.168.200.10", Duration::from_millis(500)), Duration::from_millis(500));
+        assert_eq!(effective_timeout("127.0.0.1:8080", Duration::from_millis(1500)), Duration::from_millis(1500));
+    }
+
+    #[tokio::test]
+    async fn send_command_to_divoom_api_handles_offline_timeout_and_errors() {
+        let server = MockServer::start().await;
+        let device_addr = format!("{}:9000", host(&server).split(':').next().unwrap());
+        let url = format!("{}/divoom_api", server.uri());
+
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 1, "ReturnMessage": "command timeout"
+            })))
+            .mount(&server)
+            .await;
+
+        send_command_to_url(&url, &device_addr, &json!({ "Command": "Channel/GetAllConf" }), DEVICE_TIMEOUT)
+            .await
+            .unwrap();
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 2, "ReturnMessage": "bad"
+            })))
+            .mount(&server)
+            .await;
+
+        let err = send_command_to_url(&url, &device_addr, &json!({ "Command": "X" }), DEVICE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(err.contains("ReturnCode 2") && err.contains("bad"), "{err}");
+    }
+
     #[tokio::test]
     async fn send_command_adds_local_token_for_that_ip_only() {
         let device = MockServer::start().await;
@@ -278,7 +344,9 @@ pub(crate) mod tests {
         let err = send_command_with_timeout(&host(&server), &json!({}), Duration::from_millis(50))
             .await
             .unwrap_err();
+        let lower = err.to_ascii_lowercase();
         assert!(err.contains("Failed to send command"), "{err}");
+        assert!(lower.contains("timed out") || lower.contains("timeout"), "{err}");
     }
 
     #[tokio::test]

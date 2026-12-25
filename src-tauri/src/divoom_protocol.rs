@@ -48,6 +48,12 @@ pub fn device_host(address: &str) -> &str {
     split_host_port(address).0
 }
 
+/// True when `address` targets port 9000 (`/divoom_api`), where Hardware 402
+/// firmware tries to sync each command to the cloud (~5 s timeout when offline).
+pub fn is_divoom_api_port(address: &str) -> bool {
+    split_host_port(address).1 == Some(DIVOOM_API_PORT)
+}
+
 pub fn device_post_url(address: &str) -> String {
     let (host, port) = split_host_port(address);
     match port {
@@ -68,6 +74,10 @@ pub const TOKEN_ERROR: &str = "DeviceToken is err";
 /// `useDevice.ts` matches on it.
 pub const TOKEN_REQUIRED_ERROR: &str = "LOCAL_TOKEN_REQUIRED";
 
+/// Message returned by port-9000 (`/divoom_api`) firmware after ~5 s when the
+/// device cannot reach the Divoom cloud even though it applied the command locally.
+pub const CLOUD_SYNC_TIMEOUT_MESSAGE: &str = "command timeout";
+
 /// Adds `"LocalToken": token` to a command object. Not in the public docs;
 /// newer Times Gate firmware needs it (field name as in Divoom's own
 /// divoom-pc-monitor). Leaves the command unchanged without a token.
@@ -84,18 +94,39 @@ pub fn is_token_error(response: &Value) -> bool {
     response.get("error_code").and_then(Value::as_str) == Some(TOKEN_ERROR)
 }
 
-/// Device replies `{"error_code": 0, ...}`; any other code is a failure.
-/// Newer firmware also returns string codes. `"DeviceToken is err"` is let
-/// through: tested on a Times Gate, write commands (images, brightness) are
-/// still applied with it, while reads come back without data, so readers
-/// check `is_token_error` themselves.
+/// Device replies `{"error_code": 0, ...}` on port 80 (`/post`) or
+/// `{"ReturnCode": 0, "ReturnMessage": "", ...}` on port 9000 (`/divoom_api`).
+/// Newer firmware also returns string `error_code`s. `"DeviceToken is err"` is
+/// let through: tested on a Times Gate, write commands (images, brightness) are
+/// still applied with it, while reads come back without data, so readers check
+/// `is_token_error` themselves. On port 9000, `{"ReturnCode": 1, "ReturnMessage":
+/// "command timeout"}` is also let through because verified Hardware 402
+/// firmware executes the command locally when offline and only times out on its
+/// cloud sync.
 pub fn check_device_response(response: Value) -> Result<Value, String> {
     match response.get("error_code") {
-        None => Ok(response),
-        Some(Value::Number(n)) if n.as_i64() == Some(0) => Ok(response),
-        Some(Value::String(s)) if s.is_empty() || s == "0" || s == TOKEN_ERROR => Ok(response),
-        Some(Value::String(s)) => Err(format!("Device returned error_code \"{}\"", s)),
-        Some(code) => Err(format!("Device returned error_code {}", code)),
+        None => {}
+        Some(Value::Number(n)) if n.as_i64() == Some(0) => {}
+        Some(Value::String(s)) if s.is_empty() || s == "0" || s == TOKEN_ERROR => {}
+        Some(Value::String(s)) => return Err(format!("Device returned error_code \"{}\"", s)),
+        Some(code) => return Err(format!("Device returned error_code {}", code)),
+    }
+    match response.get("ReturnCode").and_then(Value::as_i64) {
+        None | Some(0) => Ok(response),
+        Some(code) => {
+            let message = response
+                .get("ReturnMessage")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if message.eq_ignore_ascii_case(CLOUD_SYNC_TIMEOUT_MESSAGE) {
+                Ok(response)
+            } else if message.is_empty() {
+                Err(format!("Device returned ReturnCode {}", code))
+            } else {
+                Err(format!("Device returned ReturnCode {}: {}", code, message))
+            }
+        }
     }
 }
 
@@ -507,6 +538,28 @@ mod tests {
     }
 
     #[test]
+    fn device_response_handles_return_code_from_divoom_api() {
+        let ok = json!({
+            "Command": "Channel/GetAllConf",
+            "DeviceId": 123,
+            "DeviceType": "LCD",
+            "ReturnCode": 0,
+            "ReturnMessage": ""
+        });
+        assert!(check_device_response(ok).is_ok());
+
+        let offline = json!({ "ReturnCode": 1, "ReturnMessage": "command timeout" });
+        assert!(check_device_response(offline).is_ok());
+
+        let err_with_msg = json!({ "ReturnCode": 2, "ReturnMessage": "bad command" });
+        let err = check_device_response(err_with_msg).unwrap_err();
+        assert!(err.contains("ReturnCode 2") && err.contains("bad command"), "{err}");
+
+        let err_no_msg = check_device_response(json!({ "ReturnCode": 5 })).unwrap_err();
+        assert_eq!(err_no_msg, "Device returned ReturnCode 5");
+    }
+
+    #[test]
     fn device_response_err_on_string_error_code() {
         // Real Times Gate reply to an unknown command.
         let err =
@@ -753,6 +806,10 @@ mod tests {
         assert_eq!(split_host_port(":9000"), (":9000", None));
         assert_eq!(device_host("10.0.0.5:9000"), "10.0.0.5");
         assert_eq!(device_host("10.0.0.5"), "10.0.0.5");
+        assert!(is_divoom_api_port("10.0.0.5:9000"));
+        assert!(!is_divoom_api_port("10.0.0.5"));
+        assert!(!is_divoom_api_port("10.0.0.5:80"));
+        assert!(!is_divoom_api_port("10.0.0.5:8080"));
     }
 
     #[test]
