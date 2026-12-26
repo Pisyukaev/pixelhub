@@ -215,26 +215,39 @@ export async function startPcMonitorForAllDevices(): Promise<void> {
   await Promise.allSettled(tasks);
 }
 
-/** Devices whose PC Monitor screen is replaced for now (e.g. by game screens). */
-const pausedIps = new Set<string>();
+/** Devices whose PC Monitor screen is replaced for now (e.g. by game or media screens). */
+const pausedReasons = new Map<string, Set<string>>();
 
-/** Stops pushing metrics to the device until `resumePcMonitor`. */
-export function pausePcMonitor(deviceIp: string): void {
-  pausedIps.add(deviceIp);
-  void stopPcMonitorLoop(deviceIp);
+/** Stops pushing metrics to the device until `resumePcMonitor` removes the same `reason`. */
+export function pausePcMonitor(deviceIp: string, reason = 'games'): void {
+  let reasons = pausedReasons.get(deviceIp);
+  if (!reasons) {
+    reasons = new Set();
+    pausedReasons.set(deviceIp, reasons);
+  }
+  const wasPaused = reasons.size > 0;
+  reasons.add(reason);
+  if (!wasPaused) void stopPcMonitorLoop(deviceIp);
 }
 
 export function isPcMonitorPaused(deviceIp: string): boolean {
-  return pausedIps.has(deviceIp);
+  return (pausedReasons.get(deviceIp)?.size ?? 0) > 0;
 }
 
-/** Puts the PC Monitor dial back on its screen and restarts the metrics, if enabled. */
-export async function resumePcMonitor(deviceIp: string): Promise<void> {
-  pausedIps.delete(deviceIp);
+/** Removes `reason`; puts PC Monitor back once no pause reasons remain for the device. */
+export async function resumePcMonitor(deviceIp: string, reason = 'games'): Promise<void> {
+  const reasons = pausedReasons.get(deviceIp);
+  if (reasons) {
+    reasons.delete(reason);
+    if (reasons.size === 0) pausedReasons.delete(deviceIp);
+    else return;
+  }
   const settings = loadPcMonitorSettings(deviceIp);
   if (!settings?.enabled) return;
   if (await activateWithRetry(deviceIp, settings.lcdIndex)) {
-    await startPcMonitorLoop(deviceIp, settings.lcdIndex);
+    if (!isPcMonitorPaused(deviceIp) && loadPcMonitorSettings(deviceIp)?.enabled) {
+      await startPcMonitorLoop(deviceIp, settings.lcdIndex);
+    }
   }
 }
 
@@ -292,10 +305,16 @@ export async function setPcMonitorEnabled(
  * loop for the old IP and starts it for the new one, if enabled.
  */
 export function movePcMonitor(from: string, to: string): void {
-  const wasPaused = pausedIps.delete(from);
+  const reasons = pausedReasons.get(from);
+  pausedReasons.delete(from);
   void stopPcMonitorLoop(from);
-  if (wasPaused) {
-    pausedIps.add(to);
+  if (reasons && reasons.size > 0) {
+    const existing = pausedReasons.get(to);
+    if (existing) {
+      for (const r of reasons) existing.add(r);
+    } else {
+      pausedReasons.set(to, new Set(reasons));
+    }
     return;
   }
   const settings = loadPcMonitorSettings(to);

@@ -12,6 +12,7 @@ import {
   FONT_OPTIONS,
   LIVE_TEXT_HEIGHT,
   LIVE_VALUES,
+  MEDIA_VALUES,
   TEXT_ALIGNMENT_OPTIONS,
   TEXT_IDS,
 } from '../constants';
@@ -33,7 +34,9 @@ export const SCREEN_SIZE = 128;
 export const MAX_GIF_FRAMES = 60;
 
 const PLACEHOLDER = /\{([a-z0-9_]+)\}/g;
-const SAMPLES = new Map([...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES].map((v) => [v.key, v.sample]));
+const SAMPLES = new Map(
+  [...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES, ...MEDIA_VALUES].map((v) => [v.key, v.sample]),
+);
 
 /** True if the text has at least one known placeholder such as `{cpu}`. */
 export function isLiveText(text: Pick<TextElement, 'content'>): boolean {

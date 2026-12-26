@@ -157,6 +157,18 @@ export const CS2_VALUES: { key: string; sample: string }[] = [
 ];
 
 /**
+ * Media session ("Now playing") values (src-tauri/src/media_session.rs).
+ * Keys must match `MEDIA_PLACEHOLDER_KEYS`; `sample` is shown in previews.
+ */
+export const MEDIA_VALUES: { key: string; sample: string }[] = [
+  { key: 'media_title', sample: 'Get Lucky' },
+  { key: 'media_artist', sample: 'Daft Punk' },
+  { key: 'media_album', sample: 'Random Access Memories' },
+  { key: 'media_status', sample: 'PLAYING' },
+  { key: 'media_app', sample: 'Spotify' },
+];
+
+/**
  * Device fonts for live values, checked on a Times Gate. The device draws live
  * values itself, so only its own fonts can be used, and an id it lacks hangs
  * the whole screen on "loading...": don't add ids without trying them.

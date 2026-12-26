@@ -8,6 +8,7 @@ import { setTrayLabels } from './api/common';
 import { sendConfigsToAllDevices } from './composables/useAutoSendConfig';
 import { startPcMonitorForAllDevices } from './composables/usePcMonitorSend';
 import { startGamesWatcher } from './composables/useGames';
+import { startMediaWatcher } from './composables/useMediaSession';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
 import { initProfileListeners, syncAllProfileHotkeys, syncTrayProfiles } from './composables/useScreenProfiles';
 import { syncLocalTokens } from './utils/localToken';
@@ -28,6 +29,7 @@ onMounted(async () => {
   startPcMonitorForAllDevices();
   sendConfigsToAllDevices();
   startGamesWatcher();
+  startMediaWatcher();
   startDeviceStatusWatch();
   void initProfileListeners();
   void syncTrayProfiles();

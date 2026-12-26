@@ -121,15 +121,116 @@ function systemMetrics() {
 
 // Games: `__mockDota2(true)` / `__mockCs2(true)` start matches;
 // `__mockCs2Bomb('planted' | 'defusing' | 'defused' | 'exploded' | null)` sets the CS2 bomb state.
+// Media: `__mockMedia('playing' | 'paused' | null | { title, artist, album, app_name, status })`.
 let dotaConfigInstalled = false;
 let dotaMatchStart: number | null = null;
 let cs2ConfigInstalled = false;
 let cs2MatchStart: number | null = null;
 let cs2BombState: string | null = null;
+
+interface MockMediaTrack {
+  status: 'playing' | 'paused' | 'stopped';
+  title: string;
+  artist: string;
+  album: string;
+  app_name: string;
+  cover_hash: string;
+  thumbnail: string | null;
+}
+
+function mockCoverDataUrl(seedText: string): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const hue = [...seedText].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 360, 210);
+  const g = ctx.createLinearGradient(0, 0, 128, 128);
+  g.addColorStop(0, `hsl(${hue} 72% 38%)`);
+  g.addColorStop(1, `hsl(${(hue + 60) % 360} 68% 18%)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.beginPath();
+  ctx.arc(64, 48, 26, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+  ctx.beginPath();
+  ctx.arc(64, 48, 8, 0, Math.PI * 2);
+  ctx.fill();
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+let mockMediaTrack: MockMediaTrack | null = null;
+
+function setMockMedia(input: unknown) {
+  if (!input) {
+    mockMediaTrack = null;
+    return;
+  }
+  if (input === 'playing' || input === 'paused' || input === 'stopped') {
+    const base = mockMediaTrack ?? {
+      status: input,
+      title: 'Get Lucky',
+      artist: 'Daft Punk',
+      album: 'Random Access Memories',
+      app_name: 'Spotify',
+      cover_hash: 'mock-get-lucky',
+      thumbnail: mockCoverDataUrl('Get Lucky'),
+    };
+    mockMediaTrack = { ...base, status: input };
+    return;
+  }
+  if (typeof input === 'object') {
+    const partial = input as Partial<MockMediaTrack>;
+    const title = partial.title ?? 'Get Lucky';
+    mockMediaTrack = {
+      status: partial.status ?? 'playing',
+      title,
+      artist: partial.artist ?? 'Daft Punk',
+      album: partial.album ?? '',
+      app_name: partial.app_name ?? 'Spotify',
+      cover_hash: partial.cover_hash ?? `mock-${title}`,
+      thumbnail: partial.thumbnail ?? mockCoverDataUrl(title),
+    };
+  }
+}
+
+function mediaStatusPayload(knownCoverHash?: string | null) {
+  if (!mockMediaTrack) {
+    return {
+      supported: true,
+      active: false,
+      status: 'none',
+      title: '',
+      artist: '',
+      album: '',
+      app_name: '',
+      app_id: '',
+      cover_hash: null,
+      thumbnail: null,
+      thumbnail_unchanged: false,
+    };
+  }
+  const unchanged = Boolean(knownCoverHash && knownCoverHash === mockMediaTrack.cover_hash);
+  return {
+    supported: true,
+    active: true,
+    status: mockMediaTrack.status,
+    title: mockMediaTrack.title,
+    artist: mockMediaTrack.artist,
+    album: mockMediaTrack.album,
+    app_name: mockMediaTrack.app_name,
+    app_id: `${mockMediaTrack.app_name}.exe`,
+    cover_hash: mockMediaTrack.cover_hash,
+    thumbnail: unchanged ? null : mockMediaTrack.thumbnail,
+    thumbnail_unchanged: unchanged,
+  };
+}
+
 Object.assign(window as unknown as Record<string, unknown>, {
   __mockDota2: (on: boolean) => { dotaMatchStart = on ? Date.now() : null; },
   __mockCs2: (on: boolean) => { cs2MatchStart = on ? Date.now() : null; },
   __mockCs2Bomb: (state: string | null) => { cs2BombState = state; },
+  __mockMedia: setMockMedia,
 });
 
 function cs2Status() {
@@ -311,6 +412,11 @@ function mockTemplate(template: string): string {
     date: new Date().toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
     ...dota2Status().values,
     ...cs2Status().values,
+    media_title: mockMediaTrack?.title ?? '--',
+    media_artist: mockMediaTrack?.artist ?? '--',
+    media_album: mockMediaTrack?.album ?? '--',
+    media_status: mockMediaTrack ? mockMediaTrack.status.toUpperCase() : '--',
+    media_app: mockMediaTrack?.app_name ?? '--',
   };
   return template.replace(/\{([a-z0-9_]+)\}/g, (_, key: string) =>
     values[key] ?? (key.startsWith('dota_') || key.startsWith('cs2_') ? '--' : '42'));
@@ -648,6 +754,8 @@ export function installTauriMock() {
         return systemMetrics();
       case 'get_games_status':
         return { dota2: dota2Status(), cs2: cs2Status() };
+      case 'get_media_session':
+        return mediaStatusPayload((args.knownCoverHash as string | null) ?? null);
       case 'get_game_setup':
         if (args.game === 'cs2') {
           return {

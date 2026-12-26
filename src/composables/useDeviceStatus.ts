@@ -6,6 +6,7 @@ import i18n from '../i18n';
 import type { DeviceStatus } from '../types/device';
 import { sendSavedScreens } from './useDeviceMoves';
 import { useDevices } from './useDevices';
+import { reapplyMediaOnReconnect } from './useMediaSession';
 import { reactivatePcMonitor } from './usePcMonitorSend';
 
 /**
@@ -47,6 +48,7 @@ async function restoreAfterReconnect(ip: string): Promise<void> {
   console.log(`[Status] ${ip} answers again; restoring PC Monitor and saved screens`);
   await reactivatePcMonitor(ip);
   await sendSavedScreens(ip);
+  await reapplyMediaOnReconnect(ip);
 }
 
 async function checkAll(force = false): Promise<void> {
