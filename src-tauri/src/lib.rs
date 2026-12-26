@@ -12,6 +12,7 @@ mod gsi;
 mod image_store;
 mod draw_commands;
 mod live_screen;
+mod media_session;
 mod models;
 mod pc_monitor;
 mod power_schedule;
@@ -122,6 +123,7 @@ pub fn run() {
             backup::restore_backup_images,
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
+            media_session::get_media_session,
             screen_state::get_device_screens,
             screen_state::clear_device_screens,
             dial_preview::get_dial_previews,

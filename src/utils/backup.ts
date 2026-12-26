@@ -25,6 +25,7 @@ const DEVICE_PREFIXES = {
   pcMonitor: 'pc_monitor_',
   games: 'dota2_',
   cs2Games: 'cs2_',
+  media: 'media_',
   lcdIndependence: 'lcd_independence_',
   ambientLight: 'ambient_light_',
   powerSchedule: 'power_schedule_',
@@ -32,7 +33,7 @@ const DEVICE_PREFIXES = {
   token: 'local_token_',
 } as const;
 /** A running match's restore state and what the cloud showed: stale in a backup. */
-const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'game_restore_', 'game_dials_', 'dial_state_'];
+const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'game_restore_', 'game_dials_', 'media_restore_', 'media_dials_', 'dial_state_'];
 
 export type DeviceItem = Exclude<keyof typeof DEVICE_PREFIXES, 'lcdIndependence' | 'cs2Games'>;
 

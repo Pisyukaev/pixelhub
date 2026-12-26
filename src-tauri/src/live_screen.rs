@@ -429,11 +429,13 @@ async fn cached_metrics() -> Option<SystemMetrics> {
     Some(metrics)
 }
 
-/// True if the template has a placeholder other than the game and clock ones.
+/// True if the template has a placeholder other than the game, media, and clock ones.
 fn uses_metrics(template: &str) -> bool {
     template.split('{').skip(1).any(|part| {
         let key = part.split('}').next().unwrap_or(part);
-        !crate::gsi::is_game_placeholder(key) && !CLOCK_KEYS.contains(&key)
+        !crate::gsi::is_game_placeholder(key)
+            && !crate::media_session::is_media_placeholder(key)
+            && !CLOCK_KEYS.contains(&key)
     })
 }
 
@@ -539,6 +541,9 @@ fn clock_value(key: &str, now: chrono::NaiveDateTime, uptime_secs: u64) -> Optio
 fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Option<String>> {
     if crate::gsi::is_game_placeholder(key) {
         return crate::gsi::placeholder_value(key);
+    }
+    if crate::media_session::is_media_placeholder(key) {
+        return crate::media_session::placeholder_value(key);
     }
     if CLOCK_KEYS.contains(&key) {
         let now = chrono::Local::now().naive_local();
@@ -701,6 +706,30 @@ mod tests {
         assert!(uses_metrics("{time} {net_down}"));
         assert_eq!(render_template("{dota_nope}", None), "{dota_nope}");
         assert_eq!(render_template("{cs2_nope}", None), "{cs2_nope}");
+    }
+
+    #[test]
+    fn media_placeholders_skip_metrics_and_render() {
+        assert!(!uses_metrics("{media_title}"));
+        assert!(!uses_metrics("{media_artist}"));
+        assert!(!uses_metrics("{media_status}"));
+        assert!(uses_metrics("{media_title} {cpu}"));
+
+        crate::media_session::set_test_snapshot(crate::media_session::MediaSessionInfo {
+            supported: true,
+            active: true,
+            status: crate::media_session::MediaPlaybackStatus::Paused,
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            album: "Hurry Up".into(),
+            app_name: "Chrome".into(),
+            app_id: "chrome.exe".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            render_template("{media_status}: {media_title} - {media_artist}", None),
+            "PAUSED: Midnight City - M83"
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ import { pushLocalToken } from '../utils/localToken';
 import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
 import { forgetGameDevice, hasPendingGameRestore } from './useGames';
+import { forgetMediaDevice, hasPendingMediaRestore, isMediaShowingOnScreen } from './useMediaSession';
 import { movePcMonitor } from './usePcMonitorSend';
 import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
 
@@ -47,8 +48,16 @@ export async function sendSavedScreens(ip: string): Promise<void> {
   try {
     const stored = localStorage.getItem(`screen_configs_${encodeURIComponent(ip)}`);
     if (!stored) return;
+    const configs = JSON.parse(stored) as ScreenConfigs;
+    const mediaSlot = hasPendingMediaRestore(ip);
+    const filtered: ScreenConfigs = {};
+    for (let i = 0; i < 5; i++) {
+      if (isMediaShowingOnScreen(ip, i) || mediaSlot === i) continue;
+      if (configs[i]) filtered[i] = configs[i];
+    }
+    if (Object.keys(filtered).length === 0) return;
     console.log(`Sending saved screens to ${ip}`);
-    await sendConfigsToDevice(ip, JSON.parse(stored) as ScreenConfigs);
+    await sendConfigsToDevice(ip, filtered);
   } catch (error) {
     console.error(`Error sending configs to ${ip}:`, error);
   }
@@ -62,6 +71,7 @@ async function applyMove({ from, to }: IpMove, resendScreens: boolean): Promise<
   await pushPowerSchedule(from);
   await pushPowerSchedule(to);
   forgetGameDevice(from);
+  forgetMediaDevice(from);
   movePcMonitor(from, to);
   if (resendScreens) await sendSavedScreens(to);
 }
