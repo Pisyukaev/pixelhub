@@ -5,8 +5,7 @@ import { useI18n } from 'vue-i18n';
 import { Refresh, Picture, Connection, Cpu, Setting } from '@element-plus/icons-vue';
 
 import SettingRow from '../ui/SettingRow.vue';
-import AstroTooGallery from './AstroTooGallery.vue';
-import AstroTooClockConfigDrawer from './AstroTooClockConfigDrawer.vue';
+import ClockConfigDrawer from '../clocks/ClockConfigDrawer.vue';
 import {
   astrotooGetCapabilities,
   astrotooGetClockInfo,
@@ -16,7 +15,7 @@ import {
 import {
   checkClockHasConfig,
   hasClockConfig,
-} from '../../composables/useAstroTooConfigCache';
+} from '../../composables/useClockConfigCache';
 import type { DivoomDevice } from '../../types/device';
 import type {
   AstroTooCapabilities,
@@ -35,7 +34,7 @@ const router = useRouter();
 const configLanguage = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
 const activeClockId = computed(() => clockInfo.value?.clock_id ?? 0);
 const activeClockHasConfig = computed(() =>
-  hasClockConfig(props.device.device_id, activeClockId.value, configLanguage.value),
+  hasClockConfig(props.device.device_type, props.device.device_id, activeClockId.value, configLanguage.value),
 );
 
 const snapshot = ref<string | null>(null);
@@ -118,9 +117,9 @@ onMounted(() => {
 
 watch(autoRefresh, syncAutoRefresh);
 watch(
-  [activeClockId, () => props.device.device_id, configLanguage],
-  ([id, deviceId, lang]) => {
-    if (id > 0) void checkClockHasConfig(deviceId, id, lang);
+  [activeClockId, () => props.device.device_type, () => props.device.device_id, configLanguage],
+  ([id, deviceType, deviceId, lang]) => {
+    if (id > 0) void checkClockHasConfig(deviceType, deviceId, id, lang);
   },
   { immediate: true },
 );
@@ -178,7 +177,7 @@ onBeforeUnmount(() => {
                 :icon="Setting"
                 @click="configDrawerOpen = true"
               >
-                {{ t('astrotoo.control.configure') }}
+                {{ t('clockConfig.configure') }}
               </el-button>
               <el-button type="primary" plain :icon="Picture" class="open-editor-btn" @click="openEditor">
                 {{ t('astrotoo.control.openEditor') }}
@@ -219,14 +218,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <AstroTooGallery
-      :device="device"
-      :device-ip="deviceIp"
-      :active-clock-id="clockInfo?.clock_id ?? 0"
-      @selected="handleWatchfaceSelected"
-    />
-
-    <AstroTooClockConfigDrawer
+    <ClockConfigDrawer
       v-if="activeClockId > 0 && (activeClockHasConfig || configDrawerOpen)"
       v-model="configDrawerOpen"
       :device="device"

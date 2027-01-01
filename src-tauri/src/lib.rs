@@ -2,6 +2,7 @@ mod app_settings;
 mod astrotoo_commands;
 mod astrotoo_protocol;
 mod backup;
+mod clock_store;
 mod cs2;
 mod device_commands;
 mod dial_preview;
@@ -129,6 +130,15 @@ pub fn run() {
             screen_state::get_device_screens,
             screen_state::clear_device_screens,
             dial_preview::get_dial_previews,
+            dial_preview::decode_dial_preview,
+            clock_store::get_store_categories,
+            clock_store::get_store_clocks,
+            clock_store::get_store_clock_detail,
+            clock_store::get_clock_config,
+            clock_store::get_sub_clocks,
+            clock_store::select_clock,
+            clock_store::set_clock_config,
+            clock_store::get_active_clock_id,
             gsi::get_games_status,
             gsi::get_game_setup,
             gsi::install_game_gsi_config,
@@ -148,15 +158,8 @@ pub fn run() {
             astrotoo_commands::astrotoo_get_capabilities,
             astrotoo_commands::astrotoo_get_clock_info,
             astrotoo_commands::astrotoo_get_screen_snapshot,
-            astrotoo_commands::astrotoo_select_clock,
             astrotoo_commands::astrotoo_get_fonts,
             astrotoo_commands::astrotoo_get_device_clocks,
-            astrotoo_commands::astrotoo_get_store_categories,
-            astrotoo_commands::astrotoo_get_store_clocks,
-            astrotoo_commands::astrotoo_get_store_clock_detail,
-            astrotoo_commands::astrotoo_get_clock_config,
-            astrotoo_commands::astrotoo_get_sub_clocks,
-            astrotoo_commands::astrotoo_set_clock_config,
             astrotoo_commands::astrotoo_create_watchface,
             astrotoo_commands::astrotoo_patch_watchface,
             astrotoo_commands::astrotoo_share_watchface,

@@ -157,6 +157,11 @@ class DeviceFeed {
     }
   }
 
+  refreshDialsNow() {
+    clearTimeout(this.dialsTimer);
+    void this.refreshDials();
+  }
+
   private async refreshDials() {
     const seq = ++this.dialsSeq;
     try {
@@ -177,6 +182,26 @@ class DeviceFeed {
 }
 
 const feeds = new Map<string, DeviceFeed>();
+const galleryScreenByIp = ref<Record<string, number>>({});
+
+/** Triggers an immediate cloud dial refresh if a feed is active for `ip`. */
+export function refreshDeviceDials(ip: string): void {
+  feeds.get(ip)?.refreshDialsNow();
+}
+
+/** Shared target screen index (0..SCREEN_COUNT-1) for applying gallery watchfaces on a Times Gate. */
+export function useGalleryScreenIndex(ip: Ref<string>) {
+  return computed<number>({
+    get: () => {
+      const idx = galleryScreenByIp.value[ip.value] ?? 0;
+      return Math.max(0, Math.min(SCREEN_COUNT - 1, idx));
+    },
+    set: (idx: number) => {
+      if (!ip.value) return;
+      galleryScreenByIp.value[ip.value] = Math.max(0, Math.min(SCREEN_COUNT - 1, Math.trunc(idx)));
+    },
+  });
+}
 
 function feedFor(ip: string): DeviceFeed {
   let feed = feeds.get(ip);

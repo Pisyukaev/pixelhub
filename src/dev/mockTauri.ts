@@ -77,9 +77,9 @@ const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
   'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'set_timer', 'set_stopwatch',
   'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
-  'activate_pc_monitor', 'select_lcd_clock',
+  'activate_pc_monitor', 'select_lcd_clock', 'select_clock', 'get_active_clock_id',
   'astrotoo_get_capabilities', 'astrotoo_get_clock_info', 'astrotoo_get_screen_snapshot',
-  'astrotoo_select_clock', 'astrotoo_get_fonts', 'astrotoo_create_watchface',
+  'astrotoo_get_fonts', 'astrotoo_create_watchface',
   'astrotoo_patch_watchface', 'astrotoo_share_watchface',
 ]);
 
@@ -193,6 +193,40 @@ const MOCK_STORE_CATEGORIES = [
   { classify_id: 108, name: 'Retro Tech', icon_url: '' },
 ];
 
+const MOCK_LCD_CATEGORIES = [
+  { classify_id: 4, name: 'Normal', icon_url: '' },
+  { classify_id: 24, name: 'Pixel Art', icon_url: '' },
+  { classify_id: 6, name: 'Financial', icon_url: '' },
+  { classify_id: 12, name: 'Tools', icon_url: '' },
+  { classify_id: 26, name: 'Plan', icon_url: '' },
+];
+
+const MOCK_LCD_CLOCKS: Record<number, { clock_id: number; name: string; hue: number; time: string }[]> = {
+  4: [
+    { clock_id: 108, name: 'Mondrian Pixel Art', hue: 20, time: '10:08' },
+    { clock_id: 137, name: 'Neon Time', hue: 260, time: '22:15' },
+    { clock_id: 12, name: 'Neon Clock', hue: 190, time: '12:00' },
+    { clock_id: 139, name: 'Retro Flip', hue: 40, time: '14:30' },
+  ],
+  24: [
+    { clock_id: 122, name: 'Wrist Watch', hue: 145, time: '09:41' },
+    { clock_id: 132, name: 'Sleeping Kitty', hue: 315, time: '23:55' },
+  ],
+  6: [
+    { clock_id: 196, name: 'U.S. Stocks', hue: 130, time: 'AAPL' },
+    { clock_id: 7, name: 'Cryptocurrency', hue: 45, time: 'BTC' },
+  ],
+  12: [
+    { clock_id: 104, name: 'Message Board', hue: 210, time: 'MSG' },
+    { clock_id: 252, name: 'Twitch Stats', hue: 275, time: 'LIVE' },
+  ],
+  26: [
+    { clock_id: 201, name: 'Plan1', hue: 280, time: 'PLAN' },
+  ],
+};
+
+let mockPixooClockId = 108;
+
 const MOCK_STORE_CLOCKS: Record<number, { clock_id: number; name: string; hue: number; time: string }[]> = {
   4: [
     { clock_id: 2214, name: 'Minimalist Time', hue: 230, time: '09:41' },
@@ -232,28 +266,51 @@ const mockClockConfigs = new Map<number, {
   invisible: boolean;
   selection_ids: string[];
   selection_names: string[];
+  show_by_other_item_id: string;
+  show_by_other_item_value: string;
 }[]>([
   [60001, [
-    { item_type: 6, item_id: 'DispId', item_name: 'Widgets', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 1012, item_id: 'SubClockId_0', item_name: 'Sub widget', item_value: '1737', item_value_name: 'Cyber Currency', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 6, item_id: 'DispId', item_name: 'World clock', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 2, item_id: 'TimeSiwtch1', item_name: 'City 1', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 8, item_id: 'WorldTimeSearch1', item_name: 'Select time zone', item_value: 'MSK-3#Moscow#', item_value_name: 'Europe/Moscow', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 2, item_id: 'TimeSiwtch2', item_name: 'City 2', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 8, item_id: 'WorldTimeSearch2', item_name: 'Select time zone', item_value: 'GMT0BST,M3.5.0/1,M10.5.0#London#', item_value_name: 'Europe/London', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 6, item_id: 'DispId', item_name: 'Widgets', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 1012, item_id: 'SubClockId_0', item_name: 'Sub widget', item_value: '1737', item_value_name: 'Cyber Currency', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 6, item_id: 'DispId', item_name: 'World clock', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 2, item_id: 'TimeSiwtch1', item_name: 'City 1', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'WorldTimeSearch1', item_name: 'Select time zone', item_value: 'MSK-3#Moscow#', item_value_name: 'Europe/Moscow', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 2, item_id: 'TimeSiwtch2', item_name: 'City 2', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'WorldTimeSearch2', item_name: 'Select time zone', item_value: 'GMT0BST,M3.5.0/1,M10.5.0#London#', item_value_name: 'Europe/London', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
   ]],
   [1737, [
-    { item_type: 8, item_id: 'CurrencySearchV2ID1', item_name: 'Digital currency', item_value: 'BTC', item_value_name: 'Bitcoin (BTC)', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 8, item_id: 'CurrencySearchV2ID2', item_name: 'Digital currency', item_value: 'ETH', item_value_name: 'Ethereum (ETH)', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 8, item_id: 'CurrencySearchV2ID1', item_name: 'Digital currency', item_value: 'BTC', item_value_name: 'Bitcoin (BTC)', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'CurrencySearchV2ID2', item_name: 'Digital currency', item_value: 'ETH', item_value_name: 'Ethereum (ETH)', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
   ]],
   [2264, [
-    { item_type: 26, item_id: 'RestoreId', item_name: 'Reset clock settings', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 63, item_id: 'FrameDialList-,PlayTimeSec-', item_name: 'Display', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 34, item_id: 'FrameDialList0', item_name: 'Select clock', item_value: '2214', item_value_name: 'Minimalist Time', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 7, item_id: 'PlayTimeSec0', item_name: 'Play time', item_value: '60', item_value_name: '60s', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
-    { item_type: 34, item_id: 'FrameDialList1', item_name: 'Select clock', item_value: '4102', item_value_name: 'Neon Cat', invisible: false, selection_ids: [], selection_names: [] },
-    { item_type: 7, item_id: 'PlayTimeSec1', item_name: 'Play time', item_value: '180', item_value_name: '3m', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
-    { item_type: 62, item_id: 'FrameDialList,PlayTimeSec', item_name: 'Select clock,Play time', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 26, item_id: 'RestoreId', item_name: 'Reset clock settings', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 63, item_id: 'FrameDialList-,PlayTimeSec-', item_name: 'Display', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 34, item_id: 'FrameDialList0', item_name: 'Select clock', item_value: '2214', item_value_name: 'Minimalist Time', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 7, item_id: 'PlayTimeSec0', item_name: 'Play time', item_value: '60', item_value_name: '60s', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 34, item_id: 'FrameDialList1', item_name: 'Select clock', item_value: '4102', item_value_name: 'Neon Cat', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 7, item_id: 'PlayTimeSec1', item_name: 'Play time', item_value: '180', item_value_name: '3m', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 62, item_id: 'FrameDialList,PlayTimeSec', item_name: 'Select clock,Play time', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+  ]],
+  [196, [
+    { item_type: 6, item_id: 'text', item_name: 'Display options', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 2, item_id: 'SelectSwitchID1', item_name: 'ROW #1', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'IEXStockSearchID1', item_name: 'Stock name', item_value: 'AAPL', item_value_name: 'Apple Inc', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: 'SelectSwitchID1', show_by_other_item_value: '1' },
+    { item_type: 2, item_id: 'SelectSwitchID2', item_name: 'ROW #2', item_value: '0', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'IEXStockSearchID2', item_name: 'Stock name', item_value: 'NVDA', item_value_name: 'NVIDIA', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: 'SelectSwitchID2', show_by_other_item_value: '1' },
+  ]],
+  [104, [
+    { item_type: 6, item_id: 'hklyb_text_shuruwenben', item_name: 'Text input', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 23, item_id: 'UserMessage', item_name: 'Type your text', item_value: 'Hello PixelHub!', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+  ]],
+  [252, [
+    { item_type: 104, item_id: 'text', item_name: 'Login', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 8, item_id: 'TwitchActicveSearchV2', item_name: 'Select channel', item_value: 'shroud', item_value_name: 'shroud', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+  ]],
+  [201, [
+    { item_type: 26, item_id: 'RestoreId', item_name: 'Reset clock settings', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 2, item_id: 'DivoomSwitch0', item_name: 'ROW1', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: '', show_by_other_item_value: '' },
+    { item_type: 34, item_id: 'Pixoo64DialList0', item_name: 'Select clock', item_value: '108', item_value_name: 'Mondrian Pixel Art', invisible: false, selection_ids: [], selection_names: [], show_by_other_item_id: 'DivoomSwitch0', show_by_other_item_value: '1' },
+    { item_type: 7, item_id: 'PlayTimeSec0', item_name: 'Play time', item_value: '60', item_value_name: '60s', invisible: false, selection_ids: ['30', '60', '180', '300'], selection_names: ['30s', '60s', '3m', '5m'], show_by_other_item_id: 'DivoomSwitch0', show_by_other_item_value: '1' },
   ]],
 ]);
 
@@ -790,10 +847,25 @@ export function installTauriMock() {
       case 'astrotoo_get_screen_snapshot':
         await delay(150);
         return mockAstroTooSnapshot();
-      case 'astrotoo_select_clock':
+      case 'select_clock': {
         await delay(150);
-        astrotooClockInfo.clock_id = Number(args.clockId) || astrotooClockInfo.clock_id;
+        const cid = Number(args.clockId) || 0;
+        if (args.deviceType === 'AstroToo') {
+          astrotooClockInfo.clock_id = cid || astrotooClockInfo.clock_id;
+        } else if (args.deviceType === 'Times Gate') {
+          const idx = Number(args.lcdIndex ?? 0);
+          if (idx >= 0 && idx < lcdClocks.length && cid > 0) lcdClocks[idx] = cid;
+        } else if (cid > 0) {
+          mockPixooClockId = cid;
+        }
         return null;
+      }
+      case 'get_active_clock_id':
+        await delay(100);
+        return mockPixooClockId;
+      case 'decode_dial_preview':
+        await delay(80);
+        return mockDialDataUrl(108);
       case 'astrotoo_get_fonts':
         await delay(120);
         return [
@@ -810,12 +882,14 @@ export function installTauriMock() {
           { clock_id: 60001, status: 3, name: 'Astro Neon' },
           { clock_id: 60002, status: 0, name: 'Minimal Night' },
         ];
-      case 'astrotoo_get_store_categories':
+      case 'get_store_categories':
         await delay(150);
-        return MOCK_STORE_CATEGORIES;
-      case 'astrotoo_get_store_clocks': {
+        return args.deviceType === 'AstroToo' ? MOCK_STORE_CATEGORIES : MOCK_LCD_CATEGORIES;
+      case 'get_store_clocks': {
         await delay(200);
-        const list = MOCK_STORE_CLOCKS[Number(args.classifyId)] ?? MOCK_STORE_CLOCKS[4];
+        const isAstro = args.deviceType === 'AstroToo';
+        const map = isAstro ? MOCK_STORE_CLOCKS : MOCK_LCD_CLOCKS;
+        const list = map[Number(args.classifyId)] ?? map[4] ?? [];
         const start = Math.max(1, Number(args.startNum) || 1) - 1;
         const end = Number(args.endNum) || 48;
         return list.slice(start, end).map((item) => {
@@ -829,10 +903,11 @@ export function installTauriMock() {
           };
         });
       }
-      case 'astrotoo_get_store_clock_detail': {
+      case 'get_store_clock_detail': {
         await delay(200);
-        const cid = Number(args.clockId) || 2214;
-        const flat = Object.values(MOCK_STORE_CLOCKS).flat();
+        const isAstro = args.deviceType === 'AstroToo';
+        const cid = Number(args.clockId) || (isAstro ? 2214 : 108);
+        const flat = Object.values(isAstro ? MOCK_STORE_CLOCKS : MOCK_LCD_CLOCKS).flat();
         const found = flat.find((c) => c.clock_id === cid) ?? flat[0];
         return {
           clock_id: cid,
@@ -842,20 +917,20 @@ export function installTauriMock() {
           items: structuredClone(astrotooClockInfo.items),
         };
       }
-      case 'astrotoo_get_clock_config': {
+      case 'get_clock_config': {
         await delay(150);
         const cid = Number(args.clockId) || 0;
         const items = mockClockConfigs.get(cid) ?? [];
         return { clock_id: cid, items: structuredClone(items) };
       }
-      case 'astrotoo_get_sub_clocks': {
+      case 'get_sub_clocks': {
         await delay(150);
         return [
           { clock_id: 1737, name: 'Cyber Currency', preview_url: mockStorePreview('BTC / ETH', 45, '$98k'), device_image_url: '', clock_type: 0 },
           { clock_id: 1739, name: 'U.S. Stocks', preview_url: mockStorePreview('US Stocks', 150, 'AAPL'), device_image_url: '', clock_type: 0 },
         ];
       }
-      case 'astrotoo_set_clock_config': {
+      case 'set_clock_config': {
         await delay(200);
         const cid = Number(args.clockId) || 0;
         const existing = mockClockConfigs.get(cid) ?? [];
@@ -870,6 +945,8 @@ export function installTauriMock() {
             invisible: prev?.invisible ?? false,
             selection_ids: prev?.selection_ids ?? [],
             selection_names: prev?.selection_names ?? [],
+            show_by_other_item_id: prev?.show_by_other_item_id ?? '',
+            show_by_other_item_value: prev?.show_by_other_item_value ?? '',
           };
         });
         mockClockConfigs.set(cid, merged);

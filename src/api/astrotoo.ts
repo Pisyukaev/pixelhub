@@ -1,16 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AstroTooCapabilities,
-  AstroTooClockConfig,
-  AstroTooClockConfigUpdateItem,
   AstroTooClockInfo,
   AstroTooClockItem,
   AstroTooDeviceClock,
   AstroTooFont,
   AstroTooShareResult,
-  AstroTooStoreCategory,
-  AstroTooStoreClock,
-  AstroTooStoreClockDetail,
 } from '../types/astrotoo';
 
 export const astrotooGetCapabilities = (
@@ -42,17 +37,6 @@ export const astrotooGetScreenSnapshot = (
     deviceId: deviceId ?? null,
   });
 
-export const astrotooSelectClock = (
-  ipAddress: string,
-  deviceId: number | null | undefined,
-  clockId: number,
-): Promise<void> =>
-  invoke<void>('astrotoo_select_clock', {
-    ipAddress,
-    deviceId: deviceId ?? null,
-    clockId,
-  });
-
 export const astrotooGetFonts = (
   ipAddress: string,
   deviceId?: number | null,
@@ -66,76 +50,6 @@ export const astrotooGetDeviceClocks = (
   deviceId: number,
 ): Promise<AstroTooDeviceClock[]> =>
   invoke<AstroTooDeviceClock[]>('astrotoo_get_device_clocks', { deviceId });
-
-export const astrotooGetStoreCategories = (
-  deviceId?: number | null,
-  language?: string,
-): Promise<AstroTooStoreCategory[]> =>
-  invoke<AstroTooStoreCategory[]>('astrotoo_get_store_categories', {
-    deviceId: deviceId ?? null,
-    language: language ?? null,
-  });
-
-export const astrotooGetStoreClocks = (
-  deviceId: number | null | undefined,
-  classifyId: number,
-  startNum = 1,
-  endNum = 48,
-  language?: string,
-): Promise<AstroTooStoreClock[]> =>
-  invoke<AstroTooStoreClock[]>('astrotoo_get_store_clocks', {
-    deviceId: deviceId ?? null,
-    classifyId,
-    startNum,
-    endNum,
-    language: language ?? null,
-  });
-
-export const astrotooGetStoreClockDetail = (
-  deviceId: number | null | undefined,
-  clockId: number,
-): Promise<AstroTooStoreClockDetail> =>
-  invoke<AstroTooStoreClockDetail>('astrotoo_get_store_clock_detail', {
-    deviceId: deviceId ?? null,
-    clockId,
-  });
-
-export const astrotooGetClockConfig = (
-  deviceId: number | null | undefined,
-  clockId: number,
-  language?: string,
-): Promise<AstroTooClockConfig> =>
-  invoke<AstroTooClockConfig>('astrotoo_get_clock_config', {
-    deviceId: deviceId ?? null,
-    clockId,
-    language: language ?? null,
-  });
-
-export const astrotooGetSubClocks = (
-  deviceId: number | null | undefined,
-  clockType: number,
-  language?: string,
-): Promise<AstroTooStoreClock[]> =>
-  invoke<AstroTooStoreClock[]>('astrotoo_get_sub_clocks', {
-    deviceId: deviceId ?? null,
-    clockType,
-    language: language ?? null,
-  });
-
-export const astrotooSetClockConfig = (params: {
-  ipAddress: string;
-  deviceId: number | null | undefined;
-  clockId: number;
-  items: AstroTooClockConfigUpdateItem[];
-  applyOnDevice?: boolean;
-}): Promise<void> =>
-  invoke<void>('astrotoo_set_clock_config', {
-    ipAddress: params.ipAddress,
-    deviceId: params.deviceId ?? null,
-    clockId: params.clockId,
-    items: params.items,
-    applyOnDevice: params.applyOnDevice ?? true,
-  });
 
 export const astrotooCreateWatchface = (
   ipAddress: string,

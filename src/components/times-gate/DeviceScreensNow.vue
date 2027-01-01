@@ -1,17 +1,111 @@
 <script setup lang="ts">
-import { toRef } from 'vue';
+import { computed, ref, toRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { Setting } from '@element-plus/icons-vue';
 
-import { useDeviceScreensNow } from '../../composables/useDeviceScreensNow';
+import ClockConfigDrawer from '../clocks/ClockConfigDrawer.vue';
+import { hasClockConfig, prefetchClockConfigs } from '../../composables/useClockConfigCache';
+import { useDevices } from '../../composables/useDevices';
+import {
+  refreshDeviceDials,
+  useDeviceScreensNow,
+  useGalleryScreenIndex,
+} from '../../composables/useDeviceScreensNow';
 
 /**
  * The "On the device now" strip above the device tabs. The pictures and how
  * they are chosen are in composables/useDeviceScreensNow.ts.
  */
-const props = defineProps<{ deviceIp: string }>();
+const props = withDefaults(
+  defineProps<{
+    deviceIp: string;
+    selectable?: boolean;
+  }>(),
+  { selectable: false },
+);
 
-const { t } = useI18n();
-const { tiles, dials, dialMode } = useDeviceScreensNow(toRef(props, 'deviceIp'));
+const { t, locale } = useI18n();
+const { devices } = useDevices();
+const deviceIpRef = toRef(props, 'deviceIp');
+const { tiles, dials, wholeDial, dialMode } = useDeviceScreensNow(deviceIpRef);
+const selectedScreen = useGalleryScreenIndex(deviceIpRef);
+
+const device = computed(() => devices.value.find((d) => d.ip_address === props.deviceIp) ?? null);
+const configLanguage = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
+
+const configOpen = ref(false);
+const configTarget = ref<{
+  clockId: number;
+  name: string;
+  previewUrl: string | null;
+  lcdIndex: number | null;
+  applyOnDevice: boolean;
+} | null>(null);
+
+watch(
+  [dials, wholeDial, device, configLanguage],
+  ([d, w, dev, lang]) => {
+    if (!dev) return;
+    const ids = new Set<number>();
+    if (d) {
+      for (const s of d.screens) {
+        if (s.clock_id > 0) ids.add(s.clock_id);
+      }
+    }
+    if (w && w.clock_id > 0) ids.add(w.clock_id);
+    if (ids.size > 0) {
+      void prefetchClockConfigs(dev.device_type, dev.device_id, [...ids], lang);
+    }
+  },
+  { immediate: true },
+);
+
+function canConfigureScreen(index: number): boolean {
+  if (!device.value || wholeDial.value) return false;
+  const dial = dials.value?.screens[index];
+  if (!dial || dial.clock_id <= 0) return false;
+  return hasClockConfig(device.value.device_type, device.value.device_id, dial.clock_id, configLanguage.value);
+}
+
+const canConfigureWhole = computed(() => {
+  if (!device.value || !wholeDial.value || wholeDial.value.clock_id <= 0) return false;
+  return hasClockConfig(
+    device.value.device_type,
+    device.value.device_id,
+    wholeDial.value.clock_id,
+    configLanguage.value,
+  );
+});
+
+function openScreenConfig(index: number) {
+  const dial = dials.value?.screens[index];
+  if (!dial || dial.clock_id <= 0) return;
+  configTarget.value = {
+    clockId: dial.clock_id,
+    name: dial.name || t('deviceScreens.dial', { id: dial.clock_id }),
+    previewUrl: dial.image,
+    lcdIndex: index,
+    applyOnDevice: true,
+  };
+  configOpen.value = true;
+}
+
+function openWholeConfig() {
+  const w = wholeDial.value;
+  if (!w || w.clock_id <= 0) return;
+  configTarget.value = {
+    clockId: w.clock_id,
+    name: w.name,
+    previewUrl: w.screens[0] ?? null,
+    lcdIndex: null,
+    applyOnDevice: false,
+  };
+  configOpen.value = true;
+}
+
+function handleApplied() {
+  window.setTimeout(() => refreshDeviceDials(props.deviceIp), 600);
+}
 </script>
 
 <template>
@@ -19,21 +113,49 @@ const { tiles, dials, dialMode } = useDeviceScreensNow(toRef(props, 'deviceIp'))
     <div class="app-card-header">
       <div>
         <div class="app-card-title">{{ t('deviceScreens.title') }}</div>
-        <div class="app-muted hint">{{ t('deviceScreens.hint') }}</div>
+        <div class="app-muted hint">{{ selectable ? t('deviceScreens.selectHint') : t('deviceScreens.hint') }}</div>
       </div>
-      <el-tooltip v-if="dials?.whole" :content="t('deviceScreens.modeHint')" placement="bottom">
-        <el-segmented v-model="dialMode" size="small" :options="[
-          { label: t('deviceScreens.modeWhole', { name: dials.whole.name }), value: 'whole' },
-          { label: t('deviceScreens.modeScreens'), value: 'screens' },
-        ]" />
-      </el-tooltip>
+      <div v-if="dials?.whole" class="header-actions">
+        <el-tooltip v-if="canConfigureWhole" :content="t('clockConfig.configure')" placement="bottom">
+          <el-button :icon="Setting" size="small" circle @click="openWholeConfig" />
+        </el-tooltip>
+        <el-tooltip :content="t('deviceScreens.modeHint')" placement="bottom">
+          <el-segmented v-model="dialMode" size="small" :options="[
+            { label: t('deviceScreens.modeWhole', { name: dials.whole.name }), value: 'whole' },
+            { label: t('deviceScreens.modeScreens'), value: 'screens' },
+          ]" />
+        </el-tooltip>
+      </div>
     </div>
     <div class="app-card-body">
       <div class="strip">
-        <figure v-for="(tile, i) in tiles" :key="i" class="screen">
+        <figure
+          v-for="(tile, i) in tiles"
+          :key="i"
+          class="screen"
+          :class="{
+            'is-selectable': selectable,
+            'is-selected': selectable && selectedScreen === i,
+          }"
+          :role="selectable ? 'button' : undefined"
+          :tabindex="selectable ? 0 : undefined"
+          :aria-pressed="selectable ? selectedScreen === i : undefined"
+          @click="selectable && (selectedScreen = i)"
+          @keydown.enter.prevent="selectable && (selectedScreen = i)"
+          @keydown.space.prevent="selectable && (selectedScreen = i)"
+        >
           <div class="lcd">
             <img v-if="tile.picture" :src="tile.picture" :alt="tile.caption" draggable="false" />
             <div v-else class="lcd-empty">{{ tile.placeholder }}</div>
+            <button
+              v-if="canConfigureScreen(i)"
+              type="button"
+              class="lcd-cfg-btn"
+              :title="t('clockConfig.configure')"
+              @click.stop="openScreenConfig(i)"
+            >
+              <el-icon><Setting /></el-icon>
+            </button>
           </div>
           <figcaption>
             <span class="screen-n">{{ t('screenManager.screenN', { n: i + 1 }) }}</span>
@@ -42,6 +164,20 @@ const { tiles, dials, dialMode } = useDeviceScreensNow(toRef(props, 'deviceIp'))
         </figure>
       </div>
     </div>
+
+    <ClockConfigDrawer
+      v-if="device && configTarget"
+      v-model="configOpen"
+      :device="device"
+      :device-ip="deviceIp"
+      :clock-id="configTarget.clockId"
+      :clock-name="configTarget.name"
+      :preview-url="configTarget.previewUrl"
+      :lcd-index="configTarget.lcdIndex"
+      :lcd-independence="dials?.independence ?? null"
+      :apply-on-device="configTarget.applyOnDevice"
+      @applied="handleApplied"
+    />
   </section>
 </template>
 
@@ -72,13 +208,75 @@ const { tiles, dials, dialMode } = useDeviceScreensNow(toRef(props, 'deviceIp'))
   gap: 8px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.screen.is-selectable {
+  cursor: pointer;
+}
+
+.screen.is-selectable:focus-visible {
+  outline: none;
+}
+
 .lcd {
+  position: relative;
   width: 96px;
   height: 96px;
   border-radius: 10px;
   overflow: hidden;
   background: #000;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.screen.is-selectable:hover .lcd {
+  transform: translateY(-2px);
+  box-shadow: 0 0 0 2px rgba(124, 124, 240, 0.5);
+}
+
+.screen.is-selected .lcd {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 2px var(--el-color-primary),
+    0 0 0 5px rgba(91, 91, 214, 0.28);
+}
+
+.screen.is-selected .screen-n {
+  background: var(--el-color-primary);
+  color: #fff;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.lcd-cfg-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(15, 17, 21, 0.78);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background-color 0.15s;
+}
+
+.lcd:hover .lcd-cfg-btn,
+.lcd-cfg-btn:focus-visible {
+  opacity: 1;
+}
+
+.lcd-cfg-btn:hover {
+  background: var(--el-color-primary);
 }
 
 .lcd img {
