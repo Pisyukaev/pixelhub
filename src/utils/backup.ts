@@ -24,15 +24,19 @@ const DEVICE_PREFIXES = {
   profiles: 'screen_profiles_',
   pcMonitor: 'pc_monitor_',
   games: 'dota2_',
+  cs2Games: 'cs2_',
+  media: 'media_',
   lcdIndependence: 'lcd_independence_',
   ambientLight: 'ambient_light_',
   powerSchedule: 'power_schedule_',
+  tools: 'tools_',
+  astrotooWatchfaces: 'astrotoo_watchfaces_',
   token: 'local_token_',
 } as const;
 /** A running match's restore state and what the cloud showed: stale in a backup. */
-const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'dial_state_'];
+const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'game_restore_', 'game_dials_', 'media_restore_', 'media_dials_', 'dial_state_', 'astrotoo_settings_'];
 
-export type DeviceItem = Exclude<keyof typeof DEVICE_PREFIXES, 'lcdIndependence'>;
+export type DeviceItem = Exclude<keyof typeof DEVICE_PREFIXES, 'lcdIndependence' | 'cs2Games'>;
 
 export interface BackupFile {
   format: typeof BACKUP_FORMAT;
@@ -106,6 +110,15 @@ function storedImages(storage: Record<string, string>): string[] {
         }
       } catch {
         // Same: ignore broken profile JSON.
+      }
+    } else if (key.startsWith(DEVICE_PREFIXES.astrotooWatchfaces)) {
+      try {
+        const list = JSON.parse(value) as { backgroundImage?: ScreenConfigs[number]['image'] }[];
+        for (const wf of Array.isArray(list) ? list : []) {
+          if (wf?.backgroundImage?.type === 'stored') names.add(wf.backgroundImage.source);
+        }
+      } catch {
+        // Ignore broken AstroToo watchface JSON.
       }
     }
   }
@@ -218,7 +231,8 @@ export async function readBackup(path: string): Promise<BackupPreview> {
       device = { device: owner.device, name: names.get(owner.device) ?? null, items: [], replaces: false };
       byDevice.set(owner.device, device);
     }
-    if (owner.item !== 'lcdIndependence' && !device.items.includes(owner.item)) device.items.push(owner.item);
+    const item = owner.item === 'cs2Games' ? 'games' : owner.item;
+    if (item !== 'lcdIndependence' && !device.items.includes(item)) device.items.push(item);
     if (key in current) device.replaces = true;
   }
 

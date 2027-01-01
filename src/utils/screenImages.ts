@@ -10,6 +10,7 @@ import type { ScreenConfig, ScreenConfigs, ScreenImage } from '../types/screen';
 
 const CONFIG_PREFIX = 'screen_configs_';
 const PROFILES_PREFIX = 'screen_profiles_';
+const ASTROTOO_PREFIX = 'astrotoo_watchfaces_';
 
 /** Stored this session but maybe not saved in a config yet: never pruned. */
 const storedThisSession = new Set<string>();
@@ -145,6 +146,18 @@ export async function pruneStoredImages(): Promise<void> {
       }
     } catch {
       return; // can't tell what that profile uses: keep everything
+    }
+  }
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(ASTROTOO_PREFIX)) continue;
+    try {
+      const list = JSON.parse(localStorage.getItem(key) ?? '[]') as { backgroundImage?: ScreenConfig['image'] }[];
+      for (const wf of Array.isArray(list) ? list : []) {
+        if (wf?.backgroundImage?.type === 'stored') keep.add(wf.backgroundImage.source);
+      }
+    } catch {
+      return;
     }
   }
   try {

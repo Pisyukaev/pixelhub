@@ -1,5 +1,9 @@
 mod app_settings;
+mod astrotoo_commands;
+mod astrotoo_protocol;
 mod backup;
+mod clock_store;
+mod cs2;
 mod device_commands;
 mod dial_preview;
 mod divoom_api;
@@ -7,9 +11,11 @@ mod divoom_protocol;
 mod dota2;
 mod dota2_hero;
 mod gif_frames;
+mod gsi;
 mod image_store;
 mod draw_commands;
 mod live_screen;
+mod media_session;
 mod models;
 mod pc_monitor;
 mod power_schedule;
@@ -48,7 +54,7 @@ pub fn run() {
             }
 
             system_metrics::setup_sidecar_service();
-            tauri::async_runtime::spawn(dota2::start_gsi_server());
+            gsi::start_all_gsi_servers();
             tauri::async_runtime::spawn(power_schedule::run());
             power_schedule::watch_pc_state();
 
@@ -97,6 +103,10 @@ pub fn run() {
             device_commands::set_24_hours_mode,
             device_commands::reboot_device,
             device_commands::set_ambient_light,
+            device_commands::set_timer,
+            device_commands::set_stopwatch,
+            device_commands::set_noise_status,
+            device_commands::exit_tool_mode,
             device_commands::set_local_token,
             device_commands::check_device,
             draw_commands::upload_image_from_url,
@@ -116,12 +126,22 @@ pub fn run() {
             backup::restore_backup_images,
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
+            media_session::get_media_session,
             screen_state::get_device_screens,
             screen_state::clear_device_screens,
             dial_preview::get_dial_previews,
-            dota2::get_dota2_status,
-            dota2::get_dota2_setup,
-            dota2::install_dota2_gsi_config,
+            dial_preview::decode_dial_preview,
+            clock_store::get_store_categories,
+            clock_store::get_store_clocks,
+            clock_store::get_store_clock_detail,
+            clock_store::get_clock_config,
+            clock_store::get_sub_clocks,
+            clock_store::select_clock,
+            clock_store::set_clock_config,
+            clock_store::get_active_clock_id,
+            gsi::get_games_status,
+            gsi::get_game_setup,
+            gsi::install_game_gsi_config,
             dota2_hero::get_cached_hero_gif,
             dota2_hero::fetch_dota2_hero_video,
             dota2_hero::encode_dota2_hero_gif,
@@ -135,6 +155,18 @@ pub fn run() {
             tray::set_tray_labels,
             tray::set_tray_profiles,
             profile_hotkeys::sync_profile_hotkeys,
+            astrotoo_commands::astrotoo_get_capabilities,
+            astrotoo_commands::astrotoo_get_clock_info,
+            astrotoo_commands::astrotoo_get_screen_snapshot,
+            astrotoo_commands::astrotoo_get_fonts,
+            astrotoo_commands::astrotoo_get_device_clocks,
+            astrotoo_commands::astrotoo_create_watchface,
+            astrotoo_commands::astrotoo_patch_watchface,
+            astrotoo_commands::astrotoo_share_watchface,
+            astrotoo_commands::astrotoo_get_brightness,
+            astrotoo_commands::astrotoo_set_brightness,
+            astrotoo_commands::astrotoo_set_switch_screen,
+            astrotoo_commands::astrotoo_set_time24_flag,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

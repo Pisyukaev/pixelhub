@@ -60,6 +60,16 @@ pub struct Animation {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Animation, String> {
+    decode_with_limit(bytes, MAX_FRAMES)
+}
+
+pub fn decode_with_limit(bytes: &[u8], max_frames: usize) -> Result<Animation, String> {
+    if bytes.is_empty() {
+        return Err("Preview file is too short".into());
+    }
+    if bytes[0] == 0x11 {
+        return decode_17(bytes);
+    }
     if bytes.len() < 6 {
         return Err("Preview file is too short".into());
     }
@@ -70,7 +80,7 @@ pub fn decode(bytes: &[u8]) -> Result<Animation, String> {
     if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
         return Err(format!("Unsupported preview size {}x{}", width, height));
     }
-    let frames = frames.clamp(1, MAX_FRAMES);
+    let frames = frames.clamp(1, max_frames.min(MAX_FRAMES).max(1));
     let images = match bytes[0] {
         0x1A => decode_26(&bytes[6..], frames, width, height)?,
         0x12 => decode_18(&bytes[6..], frames, width, height)?,
@@ -299,6 +309,39 @@ impl<'a> Quadtree<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// Format 17 (0x11): single-frame AES-128-CBC + LZO1X
+// ---------------------------------------------------------------------------
+
+fn decode_17(bytes: &[u8]) -> Result<Animation, String> {
+    if bytes.len() < 7 {
+        return Err("Preview file is too short".into());
+    }
+    let height = bytes[1] as usize * TILE;
+    let width = bytes[2] as usize * TILE;
+    if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
+        return Err(format!("Unsupported preview size {}x{}", width, height));
+    }
+    let lzo_len = u32::from_be_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]) as usize;
+    let cipher = &bytes[7..];
+    let mut plain = cipher[..cipher.len() - cipher.len() % 16].to_vec();
+    if plain.is_empty() {
+        return Err("Preview frame is empty".into());
+    }
+    cbc::Decryptor::<aes::Aes128>::new(AES_KEY.into(), AES_IV.into())
+        .decrypt_padded_mut::<NoPadding>(&mut plain)
+        .map_err(|_| "Failed to decrypt preview".to_string())?;
+    let packed = &plain[..lzo_len.min(plain.len())];
+    let size = width * height * 3;
+    let rgb = lzokay_native::decompress_all(packed, Some(size))
+        .map_err(|e| format!("Failed to unpack preview: {:?}", e))?;
+    if rgb.len() < size {
+        return Err("Preview frame is cut off".to_string());
+    }
+    let frame = untile(width, height, |i| [rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]]);
+    Ok(Animation { width: width as u32, height: height as u32, frames: vec![frame], speed: 0 })
+}
+
+// ---------------------------------------------------------------------------
 // Format 18
 // ---------------------------------------------------------------------------
 
@@ -373,13 +416,76 @@ fn is_webp(bytes: &[u8]) -> bool {
     bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
 }
 
-/// A preview file of one screen: pixel bean, or (newer dials) a WebP.
+/// A preview file of one screen: pixel bean, WebP, or standard image format.
 fn screen_preview(bytes: &[u8]) -> Result<String, String> {
+    screen_preview_with_limit(bytes, MAX_FRAMES)
+}
+
+fn screen_preview_with_limit(bytes: &[u8], max_frames: usize) -> Result<String, String> {
     if is_webp(bytes) {
         let img = image::load_from_memory(bytes).map_err(|e| format!("Failed to decode preview: {}", e))?;
         return to_data_url(&Animation { width: img.width(), height: img.height(), frames: vec![img.to_rgb8()], speed: 0 });
     }
-    decode(bytes).and_then(|a| to_data_url(&a))
+    if let Ok(format) = image::guess_format(bytes) {
+        let mime = match format {
+            image::ImageFormat::Png => Some("image/png"),
+            image::ImageFormat::Jpeg => Some("image/jpeg"),
+            image::ImageFormat::Gif => Some("image/gif"),
+            image::ImageFormat::Bmp => Some("image/bmp"),
+            _ => None,
+        };
+        if let Some(mime) = mime {
+            return Ok(format!(
+                "data:{};base64,{}",
+                mime,
+                general_purpose::STANDARD.encode(bytes)
+            ));
+        }
+    }
+    decode_with_limit(bytes, max_frames).and_then(|a| to_data_url(&a))
+}
+
+fn screen_preview_first_frame(bytes: &[u8]) -> Result<String, String> {
+    screen_preview_with_limit(bytes, 1)
+}
+
+pub(crate) fn normalize_divoom_file_id(file_id_or_url: &str) -> Result<String, String> {
+    let trimmed = file_id_or_url.trim();
+    let base_prefix = format!("{}/", FILE_BASE_URL.trim_end_matches('/'));
+    let raw_id = if let Some(rest) = trimmed.strip_prefix(&base_prefix) {
+        rest
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Err("Only Divoom CDN preview URLs are supported".into());
+    } else {
+        trimmed
+    };
+    let clean = raw_id.trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") {
+        return Err("Invalid preview file ID".into());
+    }
+    Ok(clean.to_string())
+}
+
+/// Decodes a Divoom pixel-bean preview (first frame only, cached in memory)
+/// into a browser-renderable `data:` URL.
+#[tauri::command]
+pub async fn decode_dial_preview(file_id_or_url: String) -> Result<String, String> {
+    let file_id = normalize_divoom_file_id(&file_id_or_url)?;
+    static CACHE: OnceLock<Cache<String>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&file_id) {
+        return hit.clone().ok_or_else(|| "Preview could not be decoded".to_string());
+    }
+    let bytes = download(&file_id).await?;
+    let result = tokio::task::spawn_blocking(move || screen_preview_first_frame(&bytes))
+        .await
+        .map_err(|e| format!("Preview decode task failed: {}", e))?;
+    if let Err(e) = &result {
+        eprintln!("Dial preview {}: {}", file_id, e);
+    }
+    let value = result.clone().ok();
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(file_id, value);
+    result
 }
 
 /// A whole-device dial's preview is one picture of the five screens side by
@@ -687,6 +793,66 @@ mod tests {
         assert_eq!(anim.frames[1].get_pixel(15, 15).0, BLUE);
         assert_eq!(anim.frames[1].get_pixel(16, 0).0, RED);
         assert!(to_data_url(&anim).unwrap().starts_with("data:image/gif;base64,"));
+    }
+
+    #[test]
+    fn decodes_format_17() {
+        let mut rgb = Vec::new();
+        for i in 0..64 * 64 {
+            rgb.extend(if i < 256 { BLUE } else { RED });
+        }
+        let packed = lzokay_native::compress(&rgb).unwrap();
+        let lzo_len = packed.len() as u32;
+        let mut plain = packed;
+        plain.resize(plain.len().div_ceil(16) * 16, 0);
+        let len = plain.len();
+        cbc::Encryptor::<aes::Aes128>::new(AES_KEY.into(), AES_IV.into())
+            .encrypt_padded_mut::<NoPadding>(&mut plain, len)
+            .unwrap();
+        let mut file = vec![0x11, 4, 4];
+        file.extend_from_slice(&lzo_len.to_be_bytes());
+        file.extend(plain);
+
+        let anim = decode(&file).unwrap();
+        assert_eq!((anim.width, anim.height, anim.frames.len(), anim.speed), (64, 64, 1, 0));
+        assert_eq!(anim.frames[0].get_pixel(15, 15).0, BLUE);
+        assert_eq!(anim.frames[0].get_pixel(16, 0).0, RED);
+        assert!(screen_preview_first_frame(&file).unwrap().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn decode_with_limit_caps_frames() {
+        let mut rgb = Vec::new();
+        for i in 0..64 * 64 {
+            rgb.extend(if i < 256 { BLUE } else { RED });
+        }
+        let mut plain = Vec::new();
+        for _ in 0..2 {
+            plain.extend(sized(&lzokay_native::compress(&rgb).unwrap()));
+        }
+        plain.resize(plain.len().div_ceil(16) * 16, 0);
+        let len = plain.len();
+        cbc::Encryptor::<aes::Aes128>::new(AES_KEY.into(), AES_IV.into())
+            .encrypt_padded_mut::<NoPadding>(&mut plain, len)
+            .unwrap();
+        let mut file = header(0x12, 2, 4);
+        file.extend(plain);
+
+        let anim = decode_with_limit(&file, 1).unwrap();
+        assert_eq!(anim.frames.len(), 1);
+        assert!(screen_preview_first_frame(&file).unwrap().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn normalize_divoom_file_id_validates_host() {
+        assert_eq!(normalize_divoom_file_id("group1/abc").unwrap(), "group1/abc");
+        assert_eq!(
+            normalize_divoom_file_id("https://f.divoom-gz.com/group1/abc").unwrap(),
+            "group1/abc"
+        );
+        assert!(normalize_divoom_file_id("https://evil.com/group1/abc").is_err());
+        assert!(normalize_divoom_file_id("../secret").is_err());
+        assert!(normalize_divoom_file_id("   ").is_err());
     }
 
     #[test]

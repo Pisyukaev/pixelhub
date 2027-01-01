@@ -97,6 +97,7 @@ pub fn hardware_to_device_type(hardware: u64) -> &'static str {
         406 => "Ditoo Pro",
         407 => "Pixoo Max",
         408 => "Pixoo Mini",
+        530 => "AstroToo",
         _ => "Unknown Divoom Device",
     }
 }
@@ -221,6 +222,15 @@ pub fn get_all_conf() -> Value {
     json!({ "Command": "Channel/GetAllConf" })
 }
 
+pub fn get_clock_info() -> Value {
+    json!({ "Command": "Channel/GetClockInfo" })
+}
+
+/// `Channel/SetClockSelectId` for single-screen LAN devices (Pixoo, Ditoo, etc.).
+pub fn set_simple_clock_select_id(clock_id: u64) -> Value {
+    json!({ "Command": "Channel/SetClockSelectId", "ClockId": clock_id })
+}
+
 /// Brightness 0..=100.
 pub fn set_brightness(value: &Number) -> Value {
     json!({ "Command": "Channel/SetBrightness", "Brightness": value })
@@ -248,6 +258,43 @@ pub fn set_time24_flag(value: &Number) -> Value {
 
 pub fn sys_reboot() -> Value {
     json!({ "Command": "Device/SysReboot" })
+}
+
+/// `Channel/SetIndex`: switch the device's main channel (`0` = faces/clock).
+/// Used to exit tool modes on non-Times Gate devices (Pixoo series). On a
+/// Times Gate, `Channel/SetIndex(0)` does not exit Timer/Stopwatch tools; use
+/// `Tools/SetNoiseStatus(1)` followed by `Tools/SetNoiseStatus(0)` instead.
+pub fn set_channel_index(select_index: u8) -> Value {
+    json!({ "Command": "Channel/SetIndex", "SelectIndex": select_index })
+}
+
+/// `Tools/SetTimer`: countdown timer. Verified on a Times Gate: `Minute >= 60`
+/// splits into hours & minutes on the 5 screens; `Status: 0` stops and zeroes
+/// MM/SS while staying in Countdown mode.
+pub fn set_timer(minute: u32, second: u32, running: bool) -> Value {
+    json!({
+        "Command": "Tools/SetTimer",
+        "Minute": minute.min(5999),
+        "Second": second.min(59),
+        "Status": u8::from(running),
+    })
+}
+
+/// `Tools/SetStopWatch`: `0` = pause, `1` = start/resume, `2` = reset.
+pub fn set_stopwatch(status: u8) -> Value {
+    json!({
+        "Command": "Tools/SetStopWatch",
+        "Status": status.min(2),
+    })
+}
+
+/// `Tools/SetNoiseStatus`: `true` starts the noise meter; `false` exits it
+/// and restores normal dials on a Times Gate.
+pub fn set_noise_status(enabled: bool) -> Value {
+    json!({
+        "Command": "Tools/SetNoiseStatus",
+        "NoiseStatus": u8::from(enabled),
+    })
 }
 
 /// Light effects of the Times Gate's ambient light (`SelectEffect`).
@@ -550,6 +597,7 @@ mod tests {
         assert_eq!(hardware_to_device_type(400), "Times Gate");
         assert_eq!(hardware_to_device_type(401), "Pixoo 64");
         assert_eq!(hardware_to_device_type(408), "Pixoo Mini");
+        assert_eq!(hardware_to_device_type(530), "AstroToo");
         assert_eq!(hardware_to_device_type(0), "Unknown Divoom Device");
     }
 
@@ -711,6 +759,11 @@ mod tests {
     #[test]
     fn settings_payloads_match_docs() {
         assert_eq!(get_all_conf(), json!({ "Command": "Channel/GetAllConf" }));
+        assert_eq!(get_clock_info(), json!({ "Command": "Channel/GetClockInfo" }));
+        assert_eq!(
+            set_simple_clock_select_id(108),
+            json!({ "Command": "Channel/SetClockSelectId", "ClockId": 108 })
+        );
         assert_eq!(
             set_brightness(&n(100)),
             json!({ "Command": "Channel/SetBrightness", "Brightness": 100 })
@@ -732,6 +785,42 @@ mod tests {
             json!({ "Command": "Device/SetTime24Flag", "Mode": 0 })
         );
         assert_eq!(sys_reboot(), json!({ "Command": "Device/SysReboot" }));
+    }
+
+    #[test]
+    fn tool_payloads_match_docs_and_clamp() {
+        assert_eq!(
+            set_timer(25, 30, true),
+            json!({ "Command": "Tools/SetTimer", "Minute": 25, "Second": 30, "Status": 1 })
+        );
+        assert_eq!(
+            set_timer(9999, 99, false),
+            json!({ "Command": "Tools/SetTimer", "Minute": 5999, "Second": 59, "Status": 0 })
+        );
+        assert_eq!(
+            set_stopwatch(0),
+            json!({ "Command": "Tools/SetStopWatch", "Status": 0 })
+        );
+        assert_eq!(
+            set_stopwatch(1),
+            json!({ "Command": "Tools/SetStopWatch", "Status": 1 })
+        );
+        assert_eq!(
+            set_stopwatch(5),
+            json!({ "Command": "Tools/SetStopWatch", "Status": 2 })
+        );
+        assert_eq!(
+            set_noise_status(true),
+            json!({ "Command": "Tools/SetNoiseStatus", "NoiseStatus": 1 })
+        );
+        assert_eq!(
+            set_noise_status(false),
+            json!({ "Command": "Tools/SetNoiseStatus", "NoiseStatus": 0 })
+        );
+        assert_eq!(
+            set_channel_index(0),
+            json!({ "Command": "Channel/SetIndex", "SelectIndex": 0 })
+        );
     }
 
     #[test]

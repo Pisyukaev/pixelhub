@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 import { setTrayProfiles, syncProfileHotkeys } from '../api/common';
-import { selectLcdClock } from '../api/dota2';
+import { selectLcdClock } from '../api/games';
 import { getLcdInfo } from '../api/system';
 import { invokeCommand } from '../api/times-gate';
 import { PC_MONITOR_CLOCK_ID, TEXT_IDS } from '../constants';

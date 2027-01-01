@@ -1,36 +1,32 @@
 //! Dota 2 Game State Integration (GSI).
 //!
 //! Dota 2 posts the game state as JSON to every endpoint listed in
-//! `<dota>/game/dota/cfg/gamestate_integration/*.cfg`
-//! (https://developer.valvesoftware.com/wiki/Counter-Strike:_Global_Offensive_Game_State_Integration
-//! describes the same mechanism for CS). `install_dota2_gsi_config` writes such
-//! a file pointing at `http://127.0.0.1:GSI_PORT/`, and a small HTTP server here
-//! keeps the latest state.
+//! `<dota>/game/dota/cfg/gamestate_integration/*.cfg`. The shared HTTP server,
+//! Steam library discovery, and config installer live in `gsi.rs`.
 //!
-//! The webview polls `get_dota2_status` and, while a match is on, puts the
-//! game screens on the device (src/composables/useDota2.ts). Their values are
-//! `{dota_*}` placeholders, drawn by the device and served by live_screen.rs
-//! through `placeholder_value` below, so they update without re-sending pictures.
+//! Their values are `{dota_*}` placeholders, drawn by the device and served by
+//! `live_screen.rs` through `placeholder_value` below, so they update without
+//! re-sending pictures.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+
+use crate::gsi::{self, GameInstallSpec, GsiStore, BAR_SEGMENTS};
 
 /// Fixed, because it is written into the game's config file.
 pub const GSI_PORT: u16 = 47631;
 const CONFIG_FILE_NAME: &str = "gamestate_integration_divoom_monitor.cfg";
-/// Dota sends a heartbeat every `heartbeat` seconds of the config (10) even
-/// when nothing changes; after this long without one the game is considered closed.
-const STALE_AFTER: Duration = Duration::from_secs(35);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_HEADER_BYTES: usize = 8 * 1024;
-const MAX_BODY_BYTES: usize = 512 * 1024;
+
+pub const INSTALL_SPEC: GameInstallSpec = GameInstallSpec {
+    game_dir: "dota 2 beta",
+    marker_rel: &["game", "dota"],
+    config_rel: &["game", "dota", "cfg", "gamestate_integration", CONFIG_FILE_NAME],
+    port: GSI_PORT,
+    config_body: gsi_config,
+};
 
 /// Map states in which the player's hero is on screen.
 const PLAYING_STATES: &[&str] = &[
@@ -69,7 +65,7 @@ pub const VALUE_KEYS: &[&str] = &[
 ];
 
 /// What the screens show; fields keep their snake_case names on the JS side
-/// (src/types/dota2.ts).
+/// (src/types/games.ts).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Dota2Game {
     /// A match with the player's hero is on (hero picked, not finished).
@@ -123,52 +119,10 @@ pub struct Dota2Status {
     pub values: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Dota2Setup {
-    /// The `dota 2 beta` folder, if found.
-    pub dota_path: Option<String>,
-    pub config_installed: bool,
-}
+static STORE: GsiStore<Dota2Game> = GsiStore::new();
 
-struct Shared {
-    server_error: Option<String>,
-    listening: bool,
-    last_update: Option<Instant>,
-    game: Dota2Game,
-}
-
-fn shared() -> &'static Mutex<Shared> {
-    static SHARED: OnceLock<Mutex<Shared>> = OnceLock::new();
-    SHARED.get_or_init(|| {
-        Mutex::new(Shared {
-            server_error: None,
-            listening: false,
-            last_update: None,
-            game: Dota2Game::default(),
-        })
-    })
-}
-
-fn lock() -> MutexGuard<'static, Shared> {
-    shared().lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The latest game, or an inactive one if Dota has been silent too long.
-fn current_game() -> Option<Dota2Game> {
-    let shared = lock();
-    match shared.last_update {
-        Some(at) if at.elapsed() < STALE_AFTER => Some(shared.game.clone()),
-        _ => None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub fn get_dota2_status() -> Dota2Status {
-    let game = current_game();
+pub fn status() -> Dota2Status {
+    let game = STORE.current_game();
     let connected = game.is_some();
     let game = game.unwrap_or_default();
     let values = VALUE_KEYS
@@ -178,60 +132,36 @@ pub fn get_dota2_status() -> Dota2Status {
             (key.to_string(), value)
         })
         .collect();
-    let shared = lock();
+    let (listening, error) = STORE.server_info();
     Dota2Status {
-        listening: shared.listening,
+        listening,
         port: GSI_PORT,
-        error: shared.server_error.clone(),
+        error,
         connected,
         game,
         values,
     }
 }
 
-#[tauri::command]
-pub fn get_dota2_setup() -> Dota2Setup {
-    let dota_path = find_dota_path();
-    let config_installed = dota_path
-        .as_deref()
-        .map(|p| config_path(p).exists())
-        .unwrap_or(false);
-    Dota2Setup {
-        dota_path: dota_path.map(|p| p.to_string_lossy().into_owned()),
-        config_installed,
-    }
+pub async fn start_gsi_server() {
+    STORE.start_server(GSI_PORT, parse_with_ctx).await;
 }
 
-/// Writes the GSI config into `dota_path` (or the detected install) and
-/// returns the file written. Dota reads it at start, so a running game must be restarted.
-#[tauri::command]
-pub fn install_dota2_gsi_config(dota_path: Option<String>) -> Result<String, String> {
-    let dota_path = match dota_path {
-        Some(p) => normalize_dota_path(Path::new(&p))
-            .ok_or_else(|| format!("Not a Dota 2 folder: {}", p))?,
-        None => find_dota_path().ok_or("Dota 2 was not found")?,
-    };
-    let file = config_path(&dota_path);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
-    }
-    std::fs::write(&file, gsi_config(GSI_PORT))
-        .map_err(|e| format!("Failed to write {}: {}", file.display(), e))?;
-    Ok(file.to_string_lossy().into_owned())
+fn parse_with_ctx(payload: &Value, _prev: Option<&Dota2Game>, _now: Instant) -> Dota2Game {
+    parse_payload(payload)
 }
 
 // ---------------------------------------------------------------------------
 // Placeholders
 // ---------------------------------------------------------------------------
 
-/// For live_screen.rs: `None` if `key` is not a Dota placeholder, `Some(None)`
-/// when there is no game data.
+/// For gsi.rs / live_screen.rs: `None` if `key` is not a Dota placeholder,
+/// `Some(None)` when there is no game data.
 pub fn placeholder_value(key: &str) -> Option<Option<String>> {
     if !VALUE_KEYS.contains(&key) {
         return None;
     }
-    match current_game() {
+    match STORE.current_game() {
         Some(game) => game_value(key, &game),
         None => Some(None),
     }
@@ -249,10 +179,10 @@ fn game_value(key: &str, g: &Dota2Game) -> Option<Option<String>> {
         }),
         "dota_hp" => n(g.health),
         "dota_max_hp" => n(g.max_health),
-        "dota_hp_bar" => Some(progress_bar(g.health, g.max_health, BAR_SEGMENTS)),
+        "dota_hp_bar" => Some(gsi::progress_bar(g.health, g.max_health, BAR_SEGMENTS)),
         "dota_mana" => n(g.mana),
         "dota_max_mana" => n(g.max_mana),
-        "dota_mana_bar" => Some(progress_bar(g.mana, g.max_mana, BAR_SEGMENTS)),
+        "dota_mana_bar" => Some(gsi::progress_bar(g.mana, g.max_mana, BAR_SEGMENTS)),
         "dota_gold" => n(g.gold),
         "dota_gpm" => n(g.gpm),
         "dota_xpm" => n(g.xpm),
@@ -265,28 +195,10 @@ fn game_value(key: &str, g: &Dota2Game) -> Option<Option<String>> {
         "dota_streak" => n(g.kill_streak),
         "dota_radiant" => n(g.radiant_score),
         "dota_dire" => n(g.dire_score),
-        "dota_clock" => Some(format_clock(g.clock_time)),
+        "dota_clock" => Some(gsi::format_clock(g.clock_time)),
         "dota_daytime" => Some(if g.daytime { "Day" } else { "Night" }.to_string()),
         _ => return None,
     })
-}
-
-/// Number of `|` glyphs in Times Gate font 4 that span the 116 px bar track.
-const BAR_SEGMENTS: usize = 57;
-
-fn progress_bar(current: u32, max: u32, width: usize) -> String {
-    if max == 0 || current == 0 || width == 0 {
-        return " ".to_string();
-    }
-    let ratio = (current.min(max) as f64) / (max as f64);
-    let filled = ((ratio * width as f64).round() as usize).clamp(1, width);
-    "|".repeat(filled)
-}
-
-fn format_clock(seconds: i64) -> String {
-    let sign = if seconds < 0 { "-" } else { "" };
-    let s = seconds.unsigned_abs();
-    format!("{}{}:{:02}", sign, s / 60, s % 60)
 }
 
 /// `npc_dota_hero_antimage` → `Anti-Mage`. Internal names that differ from
@@ -336,7 +248,7 @@ pub fn hero_display_name(internal: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// GSI payload
+// GSI payload & config
 // ---------------------------------------------------------------------------
 
 fn parse_payload(payload: &Value) -> Dota2Game {
@@ -394,104 +306,6 @@ fn parse_payload(payload: &Value) -> Dota2Game {
     }
 }
 
-// ---------------------------------------------------------------------------
-// HTTP server
-// ---------------------------------------------------------------------------
-
-/// Starts the GSI server; called once at app start. Only this PC can reach it.
-pub async fn start_gsi_server() {
-    match TcpListener::bind(("127.0.0.1", GSI_PORT)).await {
-        Ok(listener) => serve(listener).await,
-        Err(e) => {
-            lock().server_error = Some(format!("Port {} is not available: {}", GSI_PORT, e));
-        }
-    }
-}
-
-async fn serve(listener: TcpListener) {
-    lock().listening = true;
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                tauri::async_runtime::spawn(async move {
-                    let _ = handle(stream).await;
-                });
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
-        }
-    }
-}
-
-async fn handle(mut stream: TcpStream) -> std::io::Result<()> {
-    let body = match tokio::time::timeout(REQUEST_TIMEOUT, read_post_body(&mut stream)).await {
-        Ok(Ok(Some(body))) => body,
-        _ => {
-            stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
-            return stream.shutdown().await;
-        }
-    };
-    if let Ok(payload) = serde_json::from_slice::<Value>(&body) {
-        let game = parse_payload(&payload);
-        let mut shared = lock();
-        shared.last_update = Some(Instant::now());
-        shared.game = game;
-    }
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
-    stream.shutdown().await
-}
-
-/// Body of a `POST` with `Content-Length`; `None` for anything else.
-async fn read_post_body(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
-    let mut data = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if data.len() > MAX_HEADER_BYTES {
-            return Ok(None);
-        }
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(None);
-        }
-        data.extend_from_slice(&chunk[..n]);
-    };
-    let Some(length) = parse_post_headers(&String::from_utf8_lossy(&data[..header_end])) else {
-        return Ok(None);
-    };
-    if length > MAX_BODY_BYTES {
-        return Ok(None);
-    }
-    while data.len() < header_end + length {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(None);
-        }
-        data.extend_from_slice(&chunk[..n]);
-    }
-    Ok(Some(data[header_end..header_end + length].to_vec()))
-}
-
-/// `Content-Length` of a `POST` request head.
-fn parse_post_headers(head: &str) -> Option<usize> {
-    let mut lines = head.lines();
-    if !lines.next()?.starts_with("POST ") {
-        return None;
-    }
-    lines.find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("content-length")
-            .then(|| value.trim().parse().ok())
-            .flatten()
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Install
-// ---------------------------------------------------------------------------
-
 fn gsi_config(port: u16) -> String {
     format!(
         r#""PixelHub"
@@ -514,101 +328,12 @@ fn gsi_config(port: u16) -> String {
     )
 }
 
-fn config_path(dota_path: &Path) -> PathBuf {
-    dota_path
-        .join("game")
-        .join("dota")
-        .join("cfg")
-        .join("gamestate_integration")
-        .join(CONFIG_FILE_NAME)
-}
-
-/// Accepts the `dota 2 beta` folder or one inside it (e.g. `game/dota`).
-fn normalize_dota_path(path: &Path) -> Option<PathBuf> {
-    path.ancestors()
-        .find(|p| p.join("game").join("dota").is_dir())
-        .map(Path::to_path_buf)
-}
-
-fn find_dota_path() -> Option<PathBuf> {
-    steam_libraries()
-        .into_iter()
-        .map(|lib| lib.join("steamapps").join("common").join("dota 2 beta"))
-        .find(|p| p.join("game").join("dota").is_dir())
-}
-
-/// Steam's own folder first, then the libraries listed in its `libraryfolders.vdf`.
-fn steam_libraries() -> Vec<PathBuf> {
-    let mut roots = steam_roots();
-    let mut libraries = Vec::new();
-    for root in &roots {
-        if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
-            libraries.extend(library_paths_from_vdf(&vdf).into_iter().map(PathBuf::from));
-        }
-    }
-    roots.append(&mut libraries);
-    let mut unique: Vec<PathBuf> = Vec::new();
-    for path in roots {
-        if path.is_dir() && !unique.contains(&path) {
-            unique.push(path);
-        }
-    }
-    unique
-}
-
-fn library_paths_from_vdf(vdf: &str) -> Vec<String> {
-    vdf.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if !line.starts_with("\"path\"") {
-                return None;
-            }
-            line.split('"').nth(3).map(|p| p.replace("\\\\", "\\"))
-        })
-        .collect()
-}
-
-fn steam_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(path) = steam_path_from_registry() {
-            roots.push(path);
-        }
-        roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
-        roots.push(PathBuf::from(r"C:\Program Files\Steam"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            roots.push(home.join(".steam").join("steam"));
-            roots.push(home.join(".local").join("share").join("Steam"));
-            roots.push(home.join("Library").join("Application Support").join("Steam"));
-        }
-    }
-    roots
-}
-
-#[cfg(target_os = "windows")]
-fn steam_path_from_registry() -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let output = std::process::Command::new("reg")
-        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    // "    SteamPath    REG_SZ    c:/program files (x86)/steam"
-    let line = text.lines().find(|l| l.contains("SteamPath"))?;
-    let value = line.split("REG_SZ").nth(1)?.trim();
-    (!value.is_empty()).then(|| PathBuf::from(value.replace('/', "\\")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
 
     fn playing_payload() -> Value {
         json!({
@@ -690,8 +415,8 @@ mod tests {
         assert_eq!(v("dota_clock"), "12:34");
         assert_eq!(v("dota_daytime"), "Night");
         assert_eq!(v("dota_gold"), "1820");
-        assert_eq!(format_clock(-75), "-1:15");
-        assert_eq!(format_clock(5), "0:05");
+        assert_eq!(gsi::format_clock(-75), "-1:15");
+        assert_eq!(gsi::format_clock(5), "0:05");
         assert!(game_value("cpu", &g).is_none());
         assert!(VALUE_KEYS.iter().all(|k| game_value(k, &g).is_some()));
     }
@@ -701,47 +426,6 @@ mod tests {
         assert_eq!(hero_display_name("npc_dota_hero_antimage"), "Anti-Mage");
         assert_eq!(hero_display_name("npc_dota_hero_crystal_maiden"), "Crystal Maiden");
         assert_eq!(hero_display_name("npc_dota_hero_zuus"), "Zeus");
-    }
-
-    #[test]
-    fn reads_content_length_of_posts_only() {
-        assert_eq!(
-            parse_post_headers("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-length: 42\r\n\r\n"),
-            Some(42)
-        );
-        assert_eq!(parse_post_headers("GET / HTTP/1.1\r\nContent-Length: 4\r\n\r\n"), None);
-        assert_eq!(parse_post_headers("POST / HTTP/1.1\r\n\r\n"), None);
-    }
-
-    #[test]
-    fn reads_steam_libraries() {
-        let vdf = r#"
-"libraryfolders"
-{
-	"0"
-	{
-		"path"		"C:\\Program Files (x86)\\Steam"
-		"label"		""
-	}
-	"1"
-	{
-		"path"		"D:\\SteamLibrary"
-	}
-}"#;
-        assert_eq!(
-            library_paths_from_vdf(vdf),
-            vec![r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]
-        );
-    }
-
-    #[test]
-    fn progress_bar_scales_and_clamps() {
-        assert_eq!(progress_bar(0, 100, 57), " ");
-        assert_eq!(progress_bar(50, 0, 57), " ");
-        assert_eq!(progress_bar(1, 1000, 57), "|");
-        assert_eq!(progress_bar(50, 100, 57).len(), 29);
-        assert_eq!(progress_bar(100, 100, 57).len(), 57);
-        assert_eq!(progress_bar(200, 100, 57).len(), 57);
     }
 
     #[test]
@@ -756,7 +440,7 @@ mod tests {
         // Any free port: the app may be running and holding GSI_PORT.
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tauri::async_runtime::spawn(serve(listener));
+        tauri::async_runtime::spawn(STORE.serve(listener, parse_with_ctx));
         let body = playing_payload().to_string();
         let client = reqwest::Client::new();
         let mut sent = false;
@@ -774,9 +458,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(sent, "GSI server did not answer");
-        let status = get_dota2_status();
-        assert!(status.connected && status.game.active);
-        assert_eq!(status.values["dota_kills"], "7");
+        let st = status();
+        assert!(st.connected && st.game.active);
+        assert_eq!(st.values["dota_kills"], "7");
         assert_eq!(placeholder_value("dota_radiant"), Some(Some("12".into())));
     }
 }

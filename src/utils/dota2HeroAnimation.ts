@@ -1,4 +1,4 @@
-import { encodeDota2HeroGif, fetchDota2HeroVideo, getCachedHeroGif } from '../api/dota2';
+import { encodeDota2HeroGif, fetchDota2HeroVideo, getCachedHeroGif } from '../api/games';
 import { SCREEN_SIZE } from './screenRender';
 
 /**

@@ -2,19 +2,20 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { ElMessage } from 'element-plus';
-import { Refresh, SwitchButton, Sunny, CopyDocument, Clock, Histogram, Key } from '@element-plus/icons-vue';
+import { Refresh, SwitchButton, Sunny, CopyDocument, Clock, Histogram } from '@element-plus/icons-vue';
 
 import SettingRow from '../components/ui/SettingRow.vue';
 import AmbientLightCard from '../components/times-gate/AmbientLightCard.vue';
 import PowerScheduleCard from '../components/times-gate/PowerScheduleCard.vue';
+import LocalTokenCard from '../components/times-gate/LocalTokenCard.vue';
+import AstroTooControl from '../components/astrotoo/AstroTooControl.vue';
 import { useDevice } from '../composables/useDevice';
-import { useDevices, isTimesGate } from '../composables/useDevices';
+import { useDevices, isTimesGate, isAstroToo } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
 import { invokeCommand } from '../api/times-gate';
 import { commands } from '../constants';
 import { parseDeviceIp } from '../utils/device';
-import { getLocalToken, isValidLocalToken, saveLocalToken } from '../utils/localToken';
+import { getLocalToken } from '../utils/localToken';
 import type { DeviceSettings } from '../types/device';
 
 const { t } = useI18n();
@@ -29,45 +30,33 @@ const { findByRouteId } = useDevices();
 // The ambient light command is checked on a Times Gate only; as with the screen
 // editor, it shows for a device whose model isn't known yet.
 const device = computed(() => findByRouteId(deviceId.value));
-const showLight = computed(() => Boolean(deviceIp.value) && (!device.value || isTimesGate(device.value)));
+const isAstroTooDevice = computed(() => isAstroToo(device.value));
+const isTimesGateDevice = computed(() => isTimesGate(device.value));
+const showLight = computed(() => Boolean(deviceIp.value) && !isAstroTooDevice.value && (!device.value || isTimesGateDevice.value));
 
 function reload() {
+  if (isAstroTooDevice.value) return;
   fetchDeviceSettings(deviceId.value);
 }
 
 onMounted(reload);
+watch(isAstroTooDevice, (astro) => {
+  if (!astro && !settings.value) reload();
+});
 
-const tokenInput = ref('');
 const savedToken = ref('');
-const isSavingToken = ref(false);
 
 watch(
   deviceIp,
   (ip) => {
     savedToken.value = ip ? getLocalToken(ip) : '';
-    tokenInput.value = savedToken.value;
   },
   { immediate: true },
 );
 
-const tokenInvalid = computed(() => tokenInput.value.trim() !== '' && !isValidLocalToken(tokenInput.value.trim()));
-const tokenChanged = computed(() => tokenInput.value.trim() !== savedToken.value);
-
-async function storeToken(value: string) {
-  if (!deviceIp.value) return;
-  isSavingToken.value = true;
-  try {
-    await saveLocalToken(deviceIp.value, value);
-    savedToken.value = value.trim();
-    tokenInput.value = savedToken.value;
-    ElMessage.success(savedToken.value ? t('control.tokenSaved') : t('control.tokenCleared'));
-    reload();
-  } catch (e) {
-    ElMessage.error(t('control.tokenInvalid'));
-    console.error('Failed to save LocalToken:', e);
-  } finally {
-    isSavingToken.value = false;
-  }
+function handleTokenSaved(value: string) {
+  savedToken.value = value;
+  reload();
 }
 
 type NumericKey = 'light_switch' | 'mirror_flag' | 'time24_flag' | 'temperature_mode' | 'brightness';
@@ -107,92 +96,78 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
 </script>
 
 <template>
-  <div class="control">
+  <AstroTooControl v-if="isAstroTooDevice && device && deviceIp" :device="device" :device-ip="deviceIp" />
+  <div v-else class="control">
     <el-alert v-if="settingsError" :title="settingsError" type="error" :closable="false" show-icon>
       <el-button size="small" @click="reload">{{ t('common.retry') }}</el-button>
     </el-alert>
     <el-alert v-else-if="tokenRequired" :title="savedToken ? t('control.tokenWrong') : t('control.tokenRequired')"
       :description="t('control.valuesUnknown')" type="warning" :closable="false" show-icon />
 
-    <div v-loading="isLoadingSettings && !settings" class="grid">
-      <section class="app-card">
-        <div class="app-card-header">
-          <span class="app-card-title">{{ t('control.screen') }}</span>
-          <el-tooltip :content="t('control.refresh')" placement="top">
-            <el-button :icon="Refresh" text circle :loading="isLoadingSettings" @click="reload" />
-          </el-tooltip>
-        </div>
-        <div class="app-card-body">
-          <template v-if="settings">
-            <SettingRow :icon="SwitchButton" :title="t('control.power')" :description="t('control.powerDesc')">
-              <el-switch :model-value="isOn" @change="(v) => toggle('light_switch', 'set_switch_screen', Boolean(v))" />
-            </SettingRow>
-            <SettingRow :icon="Sunny" :title="t('control.brightness')" stacked>
-              <div class="brightness">
-                <el-slider v-model="brightness" :min="0" :max="100" :step="5"
-                  :disabled="isKnownOff" :format-tooltip="(v: number) => `${v}%`"
-                  @change="(v) => apply('brightness', 'set_brightness', Array.isArray(v) ? v[0] : v)" />
-                <span class="brightness-value">{{ settings.brightness === null ? '—' : `${settings.brightness}%` }}</span>
-              </div>
-            </SettingRow>
-          </template>
-          <div v-else-if="!isLoadingSettings" class="placeholder app-muted">{{ t('control.notLoaded') }}</div>
-        </div>
-      </section>
+    <div v-loading="isLoadingSettings && !settings" class="columns">
+      <div class="col">
+        <section class="app-card">
+          <div class="app-card-header">
+            <span class="app-card-title">{{ t('control.screen') }}</span>
+            <el-tooltip :content="t('control.refresh')" placement="top">
+              <el-button :icon="Refresh" text circle :loading="isLoadingSettings" @click="reload" />
+            </el-tooltip>
+          </div>
+          <div class="app-card-body">
+            <template v-if="settings">
+              <SettingRow :icon="SwitchButton" :title="t('control.power')" :description="t('control.powerDesc')">
+                <el-switch :model-value="isOn" @change="(v) => toggle('light_switch', 'set_switch_screen', Boolean(v))" />
+              </SettingRow>
+              <SettingRow :icon="Sunny" :title="t('control.brightness')" stacked>
+                <div class="brightness">
+                  <el-slider v-model="brightness" :min="0" :max="100" :step="5"
+                    :disabled="isKnownOff" :format-tooltip="(v: number) => `${v}%`"
+                    @change="(v) => apply('brightness', 'set_brightness', Array.isArray(v) ? v[0] : v)" />
+                  <span class="brightness-value">{{ settings.brightness === null ? '—' : `${settings.brightness}%` }}</span>
+                </div>
+              </SettingRow>
+            </template>
+            <div v-else-if="!isLoadingSettings" class="placeholder app-muted">{{ t('control.notLoaded') }}</div>
+          </div>
+        </section>
 
-      <section class="app-card">
-        <div class="app-card-header">
-          <span class="app-card-title">{{ t('control.display') }}</span>
-        </div>
-        <div class="app-card-body">
-          <template v-if="settings">
-            <SettingRow :icon="CopyDocument" :title="t('control.mirror')" :description="t('control.mirrorDesc')">
-              <el-switch :model-value="isMirror"
-                @change="(v) => toggle('mirror_flag', 'set_mirror_mode', Boolean(v))" />
-            </SettingRow>
-            <SettingRow :icon="Clock" :title="t('control.timeFormat')">
-              <el-segmented :model-value="timeFormat" :options="[
-                { label: '12h', value: 0 },
-                { label: '24h', value: 1 },
-              ]" @change="(v: number) => apply('time24_flag', 'set_24_hours_mode', v)" />
-            </SettingRow>
-            <SettingRow :icon="Histogram" :title="t('control.temperature')">
-              <el-segmented :model-value="temperatureMode" :options="[
-                { label: '°C', value: 0 },
-                { label: '°F', value: 1 },
-              ]" @change="(v: number) => apply('temperature_mode', 'set_temperature_mode', v)" />
-            </SettingRow>
-          </template>
-          <div v-else-if="!isLoadingSettings" class="placeholder app-muted">{{ t('control.notLoaded') }}</div>
-        </div>
-      </section>
+        <PowerScheduleCard v-if="deviceIp" :device-ip="deviceIp" :device-type="device?.device_type" :device-id="device?.device_id" />
 
-      <PowerScheduleCard v-if="deviceIp" :device-ip="deviceIp" />
+        <LocalTokenCard v-if="showLight && deviceIp" :device-ip="deviceIp" @saved="handleTokenSaved" />
+      </div>
 
-      <AmbientLightCard v-if="showLight" :device-ip="deviceIp" />
+      <div class="col">
+        <section class="app-card">
+          <div class="app-card-header">
+            <span class="app-card-title">{{ t('control.display') }}</span>
+          </div>
+          <div class="app-card-body">
+            <template v-if="settings">
+              <SettingRow :icon="CopyDocument" :title="t('control.mirror')" :description="t('control.mirrorDesc')">
+                <el-switch :model-value="isMirror"
+                  @change="(v) => toggle('mirror_flag', 'set_mirror_mode', Boolean(v))" />
+              </SettingRow>
+              <SettingRow :icon="Clock" :title="t('control.timeFormat')">
+                <el-segmented :model-value="timeFormat" :options="[
+                  { label: '12h', value: 0 },
+                  { label: '24h', value: 1 },
+                ]" @change="(v: number) => apply('time24_flag', 'set_24_hours_mode', v)" />
+              </SettingRow>
+              <SettingRow :icon="Histogram" :title="t('control.temperature')">
+                <el-segmented :model-value="temperatureMode" :options="[
+                  { label: '°C', value: 0 },
+                  { label: '°F', value: 1 },
+                ]" @change="(v: number) => apply('temperature_mode', 'set_temperature_mode', v)" />
+              </SettingRow>
+            </template>
+            <div v-else-if="!isLoadingSettings" class="placeholder app-muted">{{ t('control.notLoaded') }}</div>
+          </div>
+        </section>
 
-      <section class="app-card">
-        <div class="app-card-header">
-          <span class="app-card-title">{{ t('control.access') }}</span>
-        </div>
-        <div class="app-card-body">
-          <SettingRow :icon="Key" :title="t('control.token')" :description="t('control.tokenDesc')" stacked>
-            <div class="token">
-              <el-input v-model="tokenInput" type="password" show-password inputmode="numeric" maxlength="10"
-                autocomplete="off" :placeholder="t('control.tokenPlaceholder')" :class="{ 'is-error': tokenInvalid }"
-                @keyup.enter="!tokenInvalid && tokenChanged && storeToken(tokenInput)" />
-              <el-button type="primary" :disabled="tokenInvalid || !tokenChanged" :loading="isSavingToken"
-                @click="storeToken(tokenInput)">
-                {{ t('control.tokenSave') }}
-              </el-button>
-              <el-button v-if="savedToken" :disabled="isSavingToken" @click="storeToken('')">
-                {{ t('control.tokenClear') }}
-              </el-button>
-            </div>
-            <div v-if="tokenInvalid" class="token-error">{{ t('control.tokenInvalid') }}</div>
-          </SettingRow>
-        </div>
-      </section>
+        <AmbientLightCard v-if="showLight" :device-ip="deviceIp" />
+
+        <LocalTokenCard v-if="!showLight && deviceIp" :device-ip="deviceIp" @saved="handleTokenSaved" />
+      </div>
     </div>
   </div>
 </template>
@@ -204,12 +179,25 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
   gap: 16px;
 }
 
-.grid {
+.columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: start;
   min-height: 120px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+@media (max-width: 820px) {
+  .columns {
+    grid-template-columns: 1fr;
+  }
 }
 
 .brightness {
@@ -227,25 +215,6 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-}
-
-.token {
-  display: flex;
-  gap: 8px;
-}
-
-.token .el-input {
-  flex: 1;
-}
-
-.token .is-error :deep(.el-input__wrapper) {
-  box-shadow: 0 0 0 1px var(--el-color-danger) inset;
-}
-
-.token-error {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--el-color-danger);
 }
 
 .placeholder {

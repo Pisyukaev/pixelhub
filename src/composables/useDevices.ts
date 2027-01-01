@@ -61,7 +61,7 @@ async function addDeviceByIp(ip: string, model: string, name: string): Promise<A
   const existing = devices.value.find((d) => d.ip_address === ip);
   if (existing) return { status: 'exists', device: existing };
 
-  if ((await checkDevice(ip)) === 'unreachable') return { status: 'unreachable' };
+  if ((await checkDevice(ip, model)) === 'unreachable') return { status: 'unreachable' };
 
   await scan();
   const scanned = devices.value.find((d) => d.ip_address === ip && !d.remembered);
@@ -80,7 +80,7 @@ async function addDeviceByIp(ip: string, model: string, name: string): Promise<A
   rememberManualDevice(device);
   devices.value = [...devices.value.filter((d) => d.ip_address !== ip), device];
   // Settings saved for this IP before (e.g. when the cloud still reported it) apply again.
-  void sendSavedScreens(ip);
+  if (model !== 'AstroToo') void sendSavedScreens(ip);
   return { status: 'added', device };
 }
 
@@ -124,4 +124,8 @@ export function useDevices() {
 
 export function isTimesGate(device: DivoomDevice | null): boolean {
   return device?.device_type === 'Times Gate';
+}
+
+export function isAstroToo(device: DivoomDevice | null): boolean {
+  return device?.device_type === 'AstroToo';
 }

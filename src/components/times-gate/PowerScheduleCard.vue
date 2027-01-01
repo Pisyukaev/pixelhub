@@ -10,7 +10,11 @@ import {
   type PowerSchedule,
 } from '../../utils/powerSchedule';
 
-const props = defineProps<{ deviceIp: string }>();
+const props = defineProps<{
+  deviceIp: string;
+  deviceType?: string | null;
+  deviceId?: number | null;
+}>();
 const { t } = useI18n();
 
 const schedule = ref<PowerSchedule>(getPowerSchedule(props.deviceIp));
@@ -24,7 +28,11 @@ watch(
 
 function update(change: Partial<PowerSchedule>) {
   schedule.value = { ...schedule.value, ...change };
-  savePowerSchedule(props.deviceIp, schedule.value);
+  const deviceRef =
+    props.deviceType !== undefined || props.deviceId !== undefined
+      ? { device_type: props.deviceType, device_id: props.deviceId }
+      : undefined;
+  savePowerSchedule(props.deviceIp, schedule.value, deviceRef);
 }
 
 // el-slider's `change` reports its modelValue, so it needs a two-way binding.

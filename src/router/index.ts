@@ -3,9 +3,12 @@ import HomeView from '../views/HomeView.vue';
 import AppSettingsView from '../views/AppSettingsView.vue';
 import DeviceSettingsView from '../views/DeviceSettingsView.vue';
 import CommonSettingsView from '../views/CommonSettingsView.vue';
+import GalleryView from '../views/GalleryView.vue';
 import DisplaySettingsView from '../views/DisplaySettingsView.vue';
 import SystemMetricsView from '../views/SystemMetricsView.vue';
 import GamesView from '../views/GamesView.vue';
+import MediaView from '../views/MediaView.vue';
+import ToolsView from '../views/ToolsView.vue';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -37,6 +40,11 @@ const router = createRouter({
           component: CommonSettingsView,
         },
         {
+          path: 'gallery',
+          name: 'DeviceGallery',
+          component: GalleryView,
+        },
+        {
           path: 'display',
           name: 'DisplaySettings',
           component: DisplaySettingsView,
@@ -50,6 +58,16 @@ const router = createRouter({
           path: 'games',
           name: 'Games',
           component: GamesView,
+        },
+        {
+          path: 'media',
+          name: 'Media',
+          component: MediaView,
+        },
+        {
+          path: 'tools',
+          name: 'DeviceTools',
+          component: ToolsView,
         },
       ],
     },

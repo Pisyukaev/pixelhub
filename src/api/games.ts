@@ -1,14 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { Dota2Setup, Dota2Status } from '../types/dota2';
+import type { GameId, GameSetup, GamesStatus } from '../types/games';
 
-export const getDota2Status = (): Promise<Dota2Status> => invoke<Dota2Status>('get_dota2_status');
+export const getGamesStatus = (): Promise<GamesStatus> => invoke<GamesStatus>('get_games_status');
 
-export const getDota2Setup = (): Promise<Dota2Setup> => invoke<Dota2Setup>('get_dota2_setup');
+export const getGameSetup = (game: GameId): Promise<GameSetup> =>
+  invoke<GameSetup>('get_game_setup', { game });
 
-/** Writes the GSI config into `dotaPath` (or the detected install); returns the file written. */
-export const installDota2GsiConfig = (dotaPath?: string): Promise<string> =>
-  invoke<string>('install_dota2_gsi_config', { dotaPath: dotaPath ?? null });
+/** Writes the GSI config into `gamePath` (or the detected install); returns the file written. */
+export const installGameGsiConfig = (game: GameId, gamePath?: string): Promise<string> =>
+  invoke<string>('install_game_gsi_config', { game, gamePath: gamePath ?? null });
 
 /** Per screen: seconds since the device last fetched its live screen, or null if not live. */
 export const getLiveScreenIdle = (ipAddress: string): Promise<(number | null)[]> =>

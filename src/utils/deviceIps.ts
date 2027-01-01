@@ -17,10 +17,19 @@ const IP_KEY_PREFIXES = [
   'dota2_',
   'dota2_restore_',
   'dota2_dials_',
+  'cs2_',
+  'game_restore_',
+  'game_dials_',
+  'media_',
+  'media_restore_',
+  'media_dials_',
   'dial_state_',
   'lcd_independence_',
   'ambient_light_',
   'power_schedule_',
+  'tools_',
+  'astrotoo_watchfaces_',
+  'astrotoo_settings_',
 ];
 
 export interface IpMove {
