@@ -44,10 +44,18 @@ pub enum DeviceStatus {
     Unreachable,
 }
 
-/// Checks the device at `ip_address` on the LAN, without the cloud: a cheap
-/// `Channel/GetAllConf` with a short timeout. Polled while the app is open.
+/// Checks the device at `ip_address` on the LAN, without the cloud:
+/// - AstroToo is probed on port 9000 via `Device/GetLocalClockInfo`.
+/// - Other devices receive a cheap `Channel/GetAllConf` on port 80.
 #[tauri::command]
-pub async fn check_device(ip_address: String) -> DeviceStatus {
+pub async fn check_device(ip_address: String, device_type: Option<String>) -> DeviceStatus {
+    if device_type.as_deref() == Some("AstroToo") {
+        return if crate::astrotoo_commands::probe_astrotoo(&ip_address, PROBE_TIMEOUT).await {
+            DeviceStatus::Online
+        } else {
+            DeviceStatus::Unreachable
+        };
+    }
     match send_command_with_timeout(&ip_address, &proto::get_all_conf(), PROBE_TIMEOUT).await {
         Ok(reply) if proto::is_token_error(&reply) => DeviceStatus::TokenRequired,
         Ok(_) => DeviceStatus::Online,
@@ -327,22 +335,43 @@ mod tests {
     #[tokio::test]
     async fn check_device_tells_online_from_token_required() {
         let s = device_answering(json!({ "error_code": 0, "Brightness": 50 })).await;
-        assert_eq!(check_device(host(&s)).await, DeviceStatus::Online);
+        assert_eq!(check_device(host(&s), None).await, DeviceStatus::Online);
 
         let s = device_answering(json!({ "error_code": "DeviceToken is err" })).await;
-        assert_eq!(check_device(host(&s)).await, DeviceStatus::TokenRequired);
+        assert_eq!(check_device(host(&s), None).await, DeviceStatus::TokenRequired);
     }
 
     #[tokio::test]
     async fn check_device_reports_no_device() {
-        assert_eq!(check_device("127.0.0.1:9".into()).await, DeviceStatus::Unreachable);
+        assert_eq!(check_device("127.0.0.1:9".into(), None).await, DeviceStatus::Unreachable);
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_string("<html></html>"))
             .mount(&server)
             .await;
-        assert_eq!(check_device(host(&server)).await, DeviceStatus::Unreachable, "not a Divoom device");
+        assert_eq!(check_device(host(&server), None).await, DeviceStatus::Unreachable, "not a Divoom device");
+    }
+
+    #[tokio::test]
+    async fn check_device_probes_astrotoo_on_divoom_api() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "ClockId": 12
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            check_device(host(&server), Some("AstroToo".into())).await,
+            DeviceStatus::Online
+        );
+        assert_eq!(
+            check_device("127.0.0.1:9".into(), Some("AstroToo".into())).await,
+            DeviceStatus::Unreachable
+        );
     }
 
     #[test]

@@ -8,7 +8,9 @@ import { sendSavedScreens } from './useDeviceMoves';
  * it (`scanDevicesFollowingIps`).
  */
 export async function sendConfigsToAllDevices(): Promise<void> {
-  const ips = loadKnownDevices().map((d) => d.ip_address);
+  const ips = loadKnownDevices()
+    .filter((d) => d.device_type !== 'AstroToo')
+    .map((d) => d.ip_address);
   if (ips.length === 0) {
     console.log('No remembered devices yet, saved screens are sent once the scan finds them');
     return;

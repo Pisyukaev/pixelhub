@@ -24,6 +24,15 @@ const devices = [
     is_connected: true,
     device_id: 300067890,
   },
+  {
+    name: 'AstroToo',
+    mac_address: 'a8:03:2a:77:88:99',
+    device_type: 'AstroToo',
+    ip_address: '192.168.1.88',
+    signal_strength: null,
+    is_connected: true,
+    device_id: 300396998,
+  },
 ];
 
 const deviceSettings: Record<string, unknown> = {
@@ -69,6 +78,183 @@ const DEVICE_COMMANDS = new Set([
   'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'set_timer', 'set_stopwatch',
   'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock',
+  'astrotoo_get_capabilities', 'astrotoo_get_clock_info', 'astrotoo_get_screen_snapshot',
+  'astrotoo_select_clock', 'astrotoo_get_fonts', 'astrotoo_create_watchface',
+  'astrotoo_patch_watchface', 'astrotoo_share_watchface',
+]);
+
+// Mock AstroToo state (480×480 square display, LAN HTTP API on port 9000).
+let astrotooNextClockId = 60002;
+const astrotooClockInfo = {
+  clock_id: 60001,
+  clock_name: 'Astro Neon',
+  name_cn: 'Astro Neon',
+  name_en: 'Astro Neon',
+  items: [
+    {
+      item_id: 'DispItem_1',
+      disp: 4,
+      font: 6,
+      size: 112,
+      x: 50,
+      y: 160,
+      w: 380,
+      h: 120,
+      alig: 3,
+      sep: 0,
+      angle: 0,
+      hier: 0,
+      transp: 100,
+      animation: 0,
+      image_id: 0,
+      image_addr: '',
+      color_1: '#ffffff',
+      color_2: '#000000',
+      info: '',
+    },
+    {
+      item_id: 'DispItem_2',
+      disp: 153,
+      font: 28,
+      size: 38,
+      x: 90,
+      y: 292,
+      w: 300,
+      h: 52,
+      alig: 3,
+      sep: 0,
+      angle: 0,
+      hier: 1,
+      transp: 100,
+      animation: 0,
+      image_id: 0,
+      image_addr: '',
+      color_1: '#8b95ff',
+      color_2: '#000000',
+      info: '',
+    },
+  ],
+};
+
+function mockAstroTooSnapshot(): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 480;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 480, 480);
+  grad.addColorStop(0, '#0d1324');
+  grad.addColorStop(1, '#1d1638');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 480, 480);
+  ctx.strokeStyle = 'rgba(124, 124, 240, 0.35)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(20, 20, 440, 440);
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 112px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${hh}:${mm}`, 240, 215);
+  ctx.fillStyle = '#9aa4ff';
+  ctx.font = '600 32px "Segoe UI", sans-serif';
+  ctx.fillText(astrotooClockInfo.clock_name, 240, 315);
+  return canvas.toDataURL('image/png');
+}
+
+function mockStorePreview(title: string, hue: number, timeText = '12:34'): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 240;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 240, 240);
+  grad.addColorStop(0, `hsl(${hue} 55% 18%)`);
+  grad.addColorStop(1, `hsl(${(hue + 50) % 360} 50% 10%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 240, 240);
+  ctx.strokeStyle = `hsla(${hue} 85% 70% / 0.45)`;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(12, 12, 216, 216);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 56px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(timeText, 120, 108);
+  ctx.fillStyle = `hsl(${hue} 90% 80%)`;
+  ctx.font = '500 18px "Segoe UI", sans-serif';
+  ctx.fillText(title.slice(0, 18), 120, 168);
+  return canvas.toDataURL('image/png');
+}
+
+const MOCK_STORE_CATEGORIES = [
+  { classify_id: 4, name: 'Classic', icon_url: '' },
+  { classify_id: 24, name: 'Styled Pixel Art Clock', icon_url: '' },
+  { classify_id: 26, name: 'Loop Playlists', icon_url: '' },
+  { classify_id: 110, name: 'Multi-Info Dashboards', icon_url: '' },
+  { classify_id: 108, name: 'Retro Tech', icon_url: '' },
+];
+
+const MOCK_STORE_CLOCKS: Record<number, { clock_id: number; name: string; hue: number; time: string }[]> = {
+  4: [
+    { clock_id: 2214, name: 'Minimalist Time', hue: 230, time: '09:41' },
+    { clock_id: 2122, name: 'Print Calendar', hue: 20, time: '14:20' },
+    { clock_id: 2130, name: 'Grid Time', hue: 165, time: '18:05' },
+    { clock_id: 2124, name: 'Megastructure Time', hue: 270, time: '22:15' },
+    { clock_id: 3278, name: 'Jelly Time', hue: 320, time: '12:00' },
+    { clock_id: 3301, name: 'Night Mono', hue: 205, time: '23:59' },
+  ],
+  24: [
+    { clock_id: 4101, name: 'Pixel Sunrise', hue: 35, time: '07:30' },
+    { clock_id: 4102, name: 'Neon Cat', hue: 300, time: '21:10' },
+    { clock_id: 4103, name: 'Ocean Breeze', hue: 190, time: '15:45' },
+    { clock_id: 4104, name: 'Forest Cabin', hue: 120, time: '08:15' },
+  ],
+  26: [
+    { clock_id: 2264, name: 'Loop Playlist 1', hue: 280, time: 'LOOP' },
+  ],
+  110: [
+    { clock_id: 5101, name: 'Desk Stats', hue: 215, time: '11:22' },
+    { clock_id: 5102, name: 'Weather Hub', hue: 180, time: '16:40' },
+    { clock_id: 5103, name: 'Pro Split', hue: 255, time: '19:00' },
+  ],
+  108: [
+    { clock_id: 6101, name: 'Amber CRT', hue: 40, time: '10:08' },
+    { clock_id: 6102, name: 'Matrix Green', hue: 135, time: '03:14' },
+    { clock_id: 6103, name: 'Flip Retro', hue: 10, time: '17:55' },
+  ],
+};
+
+const mockClockConfigs = new Map<number, {
+  item_type: number;
+  item_id: string;
+  item_name: string;
+  item_value: string;
+  item_value_name: string;
+  invisible: boolean;
+  selection_ids: string[];
+  selection_names: string[];
+}[]>([
+  [60001, [
+    { item_type: 6, item_id: 'DispId', item_name: 'Widgets', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 1012, item_id: 'SubClockId_0', item_name: 'Sub widget', item_value: '1737', item_value_name: 'Cyber Currency', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 6, item_id: 'DispId', item_name: 'World clock', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 2, item_id: 'TimeSiwtch1', item_name: 'City 1', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 8, item_id: 'WorldTimeSearch1', item_name: 'Select time zone', item_value: 'MSK-3#Moscow#', item_value_name: 'Europe/Moscow', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 2, item_id: 'TimeSiwtch2', item_name: 'City 2', item_value: '1', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 8, item_id: 'WorldTimeSearch2', item_name: 'Select time zone', item_value: 'GMT0BST,M3.5.0/1,M10.5.0#London#', item_value_name: 'Europe/London', invisible: false, selection_ids: [], selection_names: [] },
+  ]],
+  [1737, [
+    { item_type: 8, item_id: 'CurrencySearchV2ID1', item_name: 'Digital currency', item_value: 'BTC', item_value_name: 'Bitcoin (BTC)', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 8, item_id: 'CurrencySearchV2ID2', item_name: 'Digital currency', item_value: 'ETH', item_value_name: 'Ethereum (ETH)', invisible: false, selection_ids: [], selection_names: [] },
+  ]],
+  [2264, [
+    { item_type: 26, item_id: 'RestoreId', item_name: 'Reset clock settings', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 63, item_id: 'FrameDialList-,PlayTimeSec-', item_name: 'Display', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 34, item_id: 'FrameDialList0', item_name: 'Select clock', item_value: '2214', item_value_name: 'Minimalist Time', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 7, item_id: 'PlayTimeSec0', item_name: 'Play time', item_value: '60', item_value_name: '60s', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
+    { item_type: 34, item_id: 'FrameDialList1', item_name: 'Select clock', item_value: '4102', item_value_name: 'Neon Cat', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 7, item_id: 'PlayTimeSec1', item_name: 'Play time', item_value: '180', item_value_name: '3m', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
+    { item_type: 62, item_id: 'FrameDialList,PlayTimeSec', item_name: 'Select clock,Play time', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
+  ]],
 ]);
 
 const lcdClocks = [625, 137, 12, 0, 1061];
@@ -592,8 +778,134 @@ export function installTauriMock() {
         await delay(300);
         const ip = args.ipAddress as string;
         if (!answers(ip)) return 'unreachable';
+        if (args.deviceType === 'AstroToo') return 'online';
         return tokenRequiredIps.has(ip) && !localTokens.has(ip) ? 'token_required' : 'online';
       }
+      case 'astrotoo_get_capabilities':
+        await delay(150);
+        return { supports_clock_share: true, supports_separate_clock_previews: true };
+      case 'astrotoo_get_clock_info':
+        await delay(150);
+        return structuredClone(astrotooClockInfo);
+      case 'astrotoo_get_screen_snapshot':
+        await delay(150);
+        return mockAstroTooSnapshot();
+      case 'astrotoo_select_clock':
+        await delay(150);
+        astrotooClockInfo.clock_id = Number(args.clockId) || astrotooClockInfo.clock_id;
+        return null;
+      case 'astrotoo_get_fonts':
+        await delay(120);
+        return [
+          { id: 6, font_type: 1, name: 'OPPOSans Heavy', available_locally: true },
+          { id: 8, font_type: 1, name: 'DS-Digital Bold', available_locally: true },
+          { id: 12, font_type: 1, name: 'Bebas Neue', available_locally: true },
+          { id: 28, font_type: 1, name: 'OPPOSans Medium', available_locally: true },
+          { id: 34, font_type: 1, name: 'Digital-7', available_locally: false },
+          { id: 40, font_type: 1, name: 'Tomorrow Bold', available_locally: false },
+        ];
+      case 'astrotoo_get_device_clocks':
+        await delay(200);
+        return [
+          { clock_id: 60001, status: 3, name: 'Astro Neon' },
+          { clock_id: 60002, status: 0, name: 'Minimal Night' },
+        ];
+      case 'astrotoo_get_store_categories':
+        await delay(150);
+        return MOCK_STORE_CATEGORIES;
+      case 'astrotoo_get_store_clocks': {
+        await delay(200);
+        const list = MOCK_STORE_CLOCKS[Number(args.classifyId)] ?? MOCK_STORE_CLOCKS[4];
+        const start = Math.max(1, Number(args.startNum) || 1) - 1;
+        const end = Number(args.endNum) || 48;
+        return list.slice(start, end).map((item) => {
+          const url = mockStorePreview(item.name, item.hue, item.time);
+          return {
+            clock_id: item.clock_id,
+            name: item.name,
+            preview_url: url,
+            device_image_url: '',
+            clock_type: 0,
+          };
+        });
+      }
+      case 'astrotoo_get_store_clock_detail': {
+        await delay(200);
+        const cid = Number(args.clockId) || 2214;
+        const flat = Object.values(MOCK_STORE_CLOCKS).flat();
+        const found = flat.find((c) => c.clock_id === cid) ?? flat[0];
+        return {
+          clock_id: cid,
+          name: found.name,
+          preview_url: mockStorePreview(found.name, found.hue, found.time),
+          device_image_url: '',
+          items: structuredClone(astrotooClockInfo.items),
+        };
+      }
+      case 'astrotoo_get_clock_config': {
+        await delay(150);
+        const cid = Number(args.clockId) || 0;
+        const items = mockClockConfigs.get(cid) ?? [];
+        return { clock_id: cid, items: structuredClone(items) };
+      }
+      case 'astrotoo_get_sub_clocks': {
+        await delay(150);
+        return [
+          { clock_id: 1737, name: 'Cyber Currency', preview_url: mockStorePreview('BTC / ETH', 45, '$98k'), device_image_url: '', clock_type: 0 },
+          { clock_id: 1739, name: 'U.S. Stocks', preview_url: mockStorePreview('US Stocks', 150, 'AAPL'), device_image_url: '', clock_type: 0 },
+        ];
+      }
+      case 'astrotoo_set_clock_config': {
+        await delay(200);
+        const cid = Number(args.clockId) || 0;
+        const existing = mockClockConfigs.get(cid) ?? [];
+        const updates = (args.items as { item_type: number; item_id: string; item_value: string; item_value_name: string }[]) ?? [];
+        const merged = updates.map((u) => {
+          const prev =
+            existing.find((e) => e.item_id === u.item_id && e.item_type === u.item_type) ??
+            existing.find((e) => e.item_type === u.item_type);
+          return {
+            ...u,
+            item_name: prev?.item_name ?? u.item_id,
+            invisible: prev?.invisible ?? false,
+            selection_ids: prev?.selection_ids ?? [],
+            selection_names: prev?.selection_names ?? [],
+          };
+        });
+        mockClockConfigs.set(cid, merged);
+        return null;
+      }
+      case 'astrotoo_create_watchface': {
+        await delay(300);
+        const createdId = astrotooNextClockId++;
+        astrotooClockInfo.clock_id = createdId;
+        astrotooClockInfo.clock_name = String(args.clockName || 'New Watchface');
+        astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
+        astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
+        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        return createdId;
+      }
+      case 'astrotoo_patch_watchface':
+        await delay(250);
+        if (args.clockName) {
+          astrotooClockInfo.clock_name = String(args.clockName);
+          astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
+          astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
+        }
+        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        return null;
+      case 'astrotoo_share_watchface':
+        await delay(300);
+        return {
+          shared: true,
+          clock_id: Number(args.clockId),
+          status: args.shareToOthers ? 2 : 0,
+          classify_id: args.classifyId ?? null,
+          message_info: String(args.messageInfo || ''),
+          uploaded_files: 2,
+          reused_files: 0,
+          deleted_files: 0,
+        };
       case 'get_device_info':
         await delay(300);
         if (tokenRequiredIps.has(args.ipAddress as string) && !localTokens.has(args.ipAddress as string)) {

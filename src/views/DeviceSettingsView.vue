@@ -7,7 +7,7 @@ import { Monitor, SwitchButton, Operation, Picture, Odometer, Trophy, Headset, T
 
 import DeviceScreensNow from '../components/times-gate/DeviceScreensNow.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
-import { useDevices, isTimesGate } from '../composables/useDevices';
+import { useDevices, isTimesGate, isAstroToo } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
 import {
   applyProfile,
@@ -29,8 +29,10 @@ const deviceIp = computed(() => parseDeviceIp(routeId.value));
 
 const title = computed(() => device.value?.name ?? deviceIp.value ?? decodeURIComponent(routeId.value));
 
+const isAstroTooDevice = computed(() => isAstroToo(device.value));
+
 // Screens editor is Times Gate specific; show it for unknown devices too until discovery finishes.
-const showScreens = computed(() => !hasScanned.value || !device.value || isTimesGate(device.value));
+const showScreens = computed(() => !isAstroTooDevice.value && (!hasScanned.value || !device.value || isTimesGate(device.value)));
 
 // The screen editor shows what is on the device in its own strip.
 const showScreensNow = computed(() => showScreens.value && route.name !== 'DisplaySettings');
@@ -51,15 +53,22 @@ async function handleProfileSwitch(profileId: string) {
   }
 }
 
-const tabs = computed(() => [
-  { key: 'common', label: t('device.tabs.control'), icon: Operation },
-  ...(showScreens.value ? [{ key: 'display', label: t('device.tabs.screens'), icon: Picture }] : []),
-  { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
-  // Game and media screens use the Times Gate's five-screen layout.
-  ...(showScreens.value ? [{ key: 'games', label: t('device.tabs.games'), icon: Trophy }] : []),
-  ...(showScreens.value ? [{ key: 'media', label: t('device.tabs.media'), icon: Headset }] : []),
-  { key: 'tools', label: t('device.tabs.tools'), icon: Timer },
-]);
+const tabs = computed(() =>
+  isAstroTooDevice.value
+    ? [
+      { key: 'common', label: t('device.tabs.control'), icon: Operation },
+      { key: 'display', label: t('device.tabs.watchface'), icon: Picture },
+    ]
+    : [
+      { key: 'common', label: t('device.tabs.control'), icon: Operation },
+      ...(showScreens.value ? [{ key: 'display', label: t('device.tabs.screens'), icon: Picture }] : []),
+      { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
+      // Game and media screens use the Times Gate's five-screen layout.
+      ...(showScreens.value ? [{ key: 'games', label: t('device.tabs.games'), icon: Trophy }] : []),
+      ...(showScreens.value ? [{ key: 'media', label: t('device.tabs.media'), icon: Headset }] : []),
+      { key: 'tools', label: t('device.tabs.tools'), icon: Timer },
+    ],
+);
 
 async function handleForget() {
   const current = device.value;
@@ -134,7 +143,7 @@ async function handleReboot() {
         <el-tooltip v-if="device?.remembered" :content="t('device.forgetHint')" placement="bottom">
           <el-button :icon="Delete" @click="handleForget">{{ t('device.forget') }}</el-button>
         </el-tooltip>
-        <el-button :icon="SwitchButton" :disabled="!deviceIp" @click="handleReboot">
+        <el-button v-if="!isAstroTooDevice" :icon="SwitchButton" :disabled="!deviceIp" @click="handleReboot">
           {{ t('device.reboot') }}
         </el-button>
       </div>

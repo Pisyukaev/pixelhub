@@ -8,8 +8,9 @@ import { Refresh, SwitchButton, Sunny, CopyDocument, Clock, Histogram, Key } fro
 import SettingRow from '../components/ui/SettingRow.vue';
 import AmbientLightCard from '../components/times-gate/AmbientLightCard.vue';
 import PowerScheduleCard from '../components/times-gate/PowerScheduleCard.vue';
+import AstroTooControl from '../components/astrotoo/AstroTooControl.vue';
 import { useDevice } from '../composables/useDevice';
-import { useDevices, isTimesGate } from '../composables/useDevices';
+import { useDevices, isTimesGate, isAstroToo } from '../composables/useDevices';
 import { reportWriteFailure } from '../composables/useDeviceStatus';
 import { invokeCommand } from '../api/times-gate';
 import { commands } from '../constants';
@@ -29,13 +30,18 @@ const { findByRouteId } = useDevices();
 // The ambient light command is checked on a Times Gate only; as with the screen
 // editor, it shows for a device whose model isn't known yet.
 const device = computed(() => findByRouteId(deviceId.value));
-const showLight = computed(() => Boolean(deviceIp.value) && (!device.value || isTimesGate(device.value)));
+const isAstroTooDevice = computed(() => isAstroToo(device.value));
+const showLight = computed(() => Boolean(deviceIp.value) && !isAstroTooDevice.value && (!device.value || isTimesGate(device.value)));
 
 function reload() {
+  if (isAstroTooDevice.value) return;
   fetchDeviceSettings(deviceId.value);
 }
 
 onMounted(reload);
+watch(isAstroTooDevice, (astro) => {
+  if (!astro && !settings.value) reload();
+});
 
 const tokenInput = ref('');
 const savedToken = ref('');
@@ -107,7 +113,8 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
 </script>
 
 <template>
-  <div class="control">
+  <AstroTooControl v-if="isAstroTooDevice && device && deviceIp" :device="device" :device-ip="deviceIp" />
+  <div v-else class="control">
     <el-alert v-if="settingsError" :title="settingsError" type="error" :closable="false" show-icon>
       <el-button size="small" @click="reload">{{ t('common.retry') }}</el-button>
     </el-alert>

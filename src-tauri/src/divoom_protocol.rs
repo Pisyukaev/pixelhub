@@ -97,6 +97,7 @@ pub fn hardware_to_device_type(hardware: u64) -> &'static str {
         406 => "Ditoo Pro",
         407 => "Pixoo Max",
         408 => "Pixoo Mini",
+        530 => "AstroToo",
         _ => "Unknown Divoom Device",
     }
 }
@@ -587,6 +588,7 @@ mod tests {
         assert_eq!(hardware_to_device_type(400), "Times Gate");
         assert_eq!(hardware_to_device_type(401), "Pixoo 64");
         assert_eq!(hardware_to_device_type(408), "Pixoo Mini");
+        assert_eq!(hardware_to_device_type(530), "AstroToo");
         assert_eq!(hardware_to_device_type(0), "Unknown Divoom Device");
     }
 

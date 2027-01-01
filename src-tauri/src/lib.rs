@@ -1,4 +1,6 @@
 mod app_settings;
+mod astrotoo_commands;
+mod astrotoo_protocol;
 mod backup;
 mod cs2;
 mod device_commands;
@@ -143,6 +145,21 @@ pub fn run() {
             tray::set_tray_labels,
             tray::set_tray_profiles,
             profile_hotkeys::sync_profile_hotkeys,
+            astrotoo_commands::astrotoo_get_capabilities,
+            astrotoo_commands::astrotoo_get_clock_info,
+            astrotoo_commands::astrotoo_get_screen_snapshot,
+            astrotoo_commands::astrotoo_select_clock,
+            astrotoo_commands::astrotoo_get_fonts,
+            astrotoo_commands::astrotoo_get_device_clocks,
+            astrotoo_commands::astrotoo_get_store_categories,
+            astrotoo_commands::astrotoo_get_store_clocks,
+            astrotoo_commands::astrotoo_get_store_clock_detail,
+            astrotoo_commands::astrotoo_get_clock_config,
+            astrotoo_commands::astrotoo_get_sub_clocks,
+            astrotoo_commands::astrotoo_set_clock_config,
+            astrotoo_commands::astrotoo_create_watchface,
+            astrotoo_commands::astrotoo_patch_watchface,
+            astrotoo_commands::astrotoo_share_watchface,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

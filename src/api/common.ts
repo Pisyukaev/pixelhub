@@ -47,9 +47,12 @@ export const syncProfileHotkeys = async (
 };
 
 /** How the device at `ipAddress` answers on the LAN (no cloud needed). */
-export const checkDevice = async (ipAddress: string): Promise<DeviceStatus> => {
+export const checkDevice = async (ipAddress: string, deviceType?: string): Promise<DeviceStatus> => {
   try {
-    return await invoke<DeviceStatus>('check_device', { ipAddress });
+    return await invoke<DeviceStatus>('check_device', {
+      ipAddress,
+      deviceType: deviceType ?? null,
+    });
   } catch (err) {
     console.error('Error checking device:', err);
     return 'unreachable';

@@ -30,6 +30,7 @@ const DEVICE_PREFIXES = {
   ambientLight: 'ambient_light_',
   powerSchedule: 'power_schedule_',
   tools: 'tools_',
+  astrotooWatchfaces: 'astrotoo_watchfaces_',
   token: 'local_token_',
 } as const;
 /** A running match's restore state and what the cloud showed: stale in a backup. */
@@ -109,6 +110,15 @@ function storedImages(storage: Record<string, string>): string[] {
         }
       } catch {
         // Same: ignore broken profile JSON.
+      }
+    } else if (key.startsWith(DEVICE_PREFIXES.astrotooWatchfaces)) {
+      try {
+        const list = JSON.parse(value) as { backgroundImage?: ScreenConfigs[number]['image'] }[];
+        for (const wf of Array.isArray(list) ? list : []) {
+          if (wf?.backgroundImage?.type === 'stored') names.add(wf.backgroundImage.source);
+        }
+      } catch {
+        // Ignore broken AstroToo watchface JSON.
       }
     }
   }
