@@ -4,43 +4,56 @@ import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import { Delete, Plus, Setting } from '@element-plus/icons-vue';
 
-import AstroTooClockPickerDialog from './AstroTooClockPickerDialog.vue';
-import AstroTooThumb from './AstroTooThumb.vue';
+import ClockPickerDialog from './ClockPickerDialog.vue';
+import ClockPreviewImage from './ClockPreviewImage.vue';
+import AstroTooThumb from '../astrotoo/AstroTooThumb.vue';
 import {
-  astrotooGetClockConfig,
-  astrotooGetSubClocks,
-  astrotooSetClockConfig,
-} from '../../api/astrotoo';
+  getClockConfig,
+  getSubClocks,
+  setClockConfig,
+} from '../../api/clockStore';
 import {
   getClockPreview,
   hasEditableClockConfig,
   prefetchClockPreviews,
   setClockConfigAvailability,
   setClockPreview,
-} from '../../composables/useAstroTooConfigCache';
+} from '../../composables/useClockConfigCache';
+import { isAstroToo } from '../../composables/useDevices';
 import { reportWriteFailure } from '../../composables/useDeviceStatus';
 import {
   detectSearchFieldKind,
   presetsForKind,
   type ConfigSearchPreset,
-} from '../../utils/astrotooConfigPresets';
+} from '../../utils/clockConfigPresets';
 import { loadAstroTooWatchfaces } from '../../utils/astrotooStorage';
 import type { DivoomDevice } from '../../types/device';
+import type { SavedAstroTooWatchface } from '../../types/astrotoo';
 import type {
-  AstroTooClockConfigItem,
-  AstroTooClockConfigUpdateItem,
-  AstroTooStoreClock,
-  SavedAstroTooWatchface,
-} from '../../types/astrotoo';
+  ClockConfigItem,
+  ClockConfigUpdateItem,
+  StoreClock,
+} from '../../types/clockStore';
 
-const props = defineProps<{
-  modelValue: boolean;
-  device: DivoomDevice;
-  deviceIp: string;
-  clockId: number;
-  clockName: string;
-  previewUrl?: string | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    modelValue: boolean;
+    device: DivoomDevice;
+    deviceIp: string;
+    clockId: number;
+    clockName: string;
+    previewUrl?: string | null;
+    lcdIndex?: number | null;
+    lcdIndependence?: number | null;
+    applyOnDevice?: boolean;
+  }>(),
+  {
+    previewUrl: null,
+    lcdIndex: null,
+    lcdIndependence: null,
+    applyOnDevice: true,
+  },
+);
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
@@ -49,38 +62,47 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 
+const isAstro = computed(() => isAstroToo(props.device));
 const isLoading = ref(false);
 const isSaving = ref(false);
 const loadError = ref('');
-const items = ref<AstroTooClockConfigItem[]>([]);
+const items = ref<ClockConfigItem[]>([]);
 
 /** Sub-clock catalogues keyed by ItemType (>= 1000). */
-const subClockOptions = ref<Record<number, AstroTooStoreClock[]>>({});
+const subClockOptions = ref<Record<number, StoreClock[]>>({});
 /** Nested editable configs keyed by SubClockId. */
-const subConfigs = ref<Record<number, AstroTooClockConfigItem[]>>({});
+const subConfigs = ref<Record<number, ClockConfigItem[]>>({});
 const subConfigLoading = ref<Record<number, boolean>>({});
 const localWatchfaces = ref<SavedAstroTooWatchface[]>([]);
 
 const pickerOpen = ref(false);
 const pickerMode = ref<'replace' | 'append'>('replace');
-const pickerTargetItem = ref<AstroTooClockConfigItem | null>(null);
+const pickerTargetItem = ref<ClockConfigItem | null>(null);
 const pickerAppendCtx = ref<{
-  groupEndItem: AstroTooClockConfigItem;
-  templateClock: AstroTooClockConfigItem;
-  templateTime: AstroTooClockConfigItem | null;
+  groupEndItem: ClockConfigItem;
+  templateClock: ClockConfigItem;
+  templateTime: ClockConfigItem | null;
 } | null>(null);
 
 const language = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
 const hasDeviceId = computed(() => !!props.device.device_id && props.device.device_id > 0);
-
 const hasEditableFields = computed(() => hasEditableClockConfig(items.value));
 
-function isHiddenItem(it: AstroTooClockConfigItem): boolean {
+function isConditionallyHidden(it: ClockConfigItem, list: ClockConfigItem[]): boolean {
+  const controllerId = it.show_by_other_item_id?.trim();
+  if (!controllerId) return false;
+  const controller = list.find((candidate) => candidate.item_id === controllerId);
+  if (!controller) return false;
+  return controller.item_value !== it.show_by_other_item_value;
+}
+
+function isHiddenItem(it: ClockConfigItem, list: ClockConfigItem[]): boolean {
   return (
     it.invisible ||
     it.item_type === 26 ||
     it.item_type === 62 ||
-    it.item_type === 63
+    it.item_type === 63 ||
+    isConditionallyHidden(it, list)
   );
 }
 
@@ -89,24 +111,24 @@ type DisplayEntry =
       kind: 'playlist-slot';
       key: string;
       slotIndex: number;
-      clockItem: AstroTooClockConfigItem;
-      timeItem: AstroTooClockConfigItem | null;
-      groupEndItem: AstroTooClockConfigItem | null;
+      clockItem: ClockConfigItem;
+      timeItem: ClockConfigItem | null;
+      groupEndItem: ClockConfigItem | null;
       canRemove: boolean;
     }
   | {
       kind: 'playlist-add';
       key: string;
-      groupEndItem: AstroTooClockConfigItem;
-      templateClock: AstroTooClockConfigItem;
-      templateTime: AstroTooClockConfigItem | null;
+      groupEndItem: ClockConfigItem;
+      templateClock: ClockConfigItem;
+      templateTime: ClockConfigItem | null;
       currentCount: number;
       maxSlots: number;
     }
   | {
       kind: 'item';
       key: string;
-      item: AstroTooClockConfigItem;
+      item: ClockConfigItem;
     };
 
 function trailingIndexOf(itemId: string): string | null {
@@ -114,7 +136,7 @@ function trailingIndexOf(itemId: string): string | null {
   return m ? m[1] : null;
 }
 
-function sameTrailingIndex(a: AstroTooClockConfigItem, b: AstroTooClockConfigItem): boolean {
+function sameTrailingIndex(a: ClockConfigItem, b: ClockConfigItem): boolean {
   const ia = trailingIndexOf(a.item_id);
   const ib = trailingIndexOf(b.item_id);
   return ia !== null && ia === ib;
@@ -125,14 +147,13 @@ const displayEntries = computed<DisplayEntry[]>(() => {
   const list = items.value;
 
   let groupStartIdx = -1;
-  let groupEndItem: AstroTooClockConfigItem | null = null;
+  let groupEndItem: ClockConfigItem | null = null;
   let maxSlots = 10;
-  let groupSlots: { clockItem: AstroTooClockConfigItem; timeItem: AstroTooClockConfigItem | null }[] = [];
+  let groupSlots: { clockItem: ClockConfigItem; timeItem: ClockConfigItem | null }[] = [];
 
-  // First pass: map each group end index so slots know their closing marker and slot count.
   const groupInfoByStart = new Map<
     number,
-    { endItem: AstroTooClockConfigItem; endIdx: number; maxSlots: number; slotCount: number }
+    { endItem: ClockConfigItem; endIdx: number; maxSlots: number; slotCount: number }
   >();
   for (let i = 0; i < list.length; i++) {
     if (list[i].item_type === 63) {
@@ -190,14 +211,14 @@ const displayEntries = computed<DisplayEntry[]>(() => {
       continue;
     }
 
-    if (isHiddenItem(it)) continue;
+    if (isHiddenItem(it, list)) continue;
 
     if (it.item_type === 34) {
       const next = i + 1 < list.length ? list[i + 1] : null;
       const inGroup = groupStartIdx >= 0 && groupEndItem !== null;
       const pairNext =
         next &&
-        !isHiddenItem(next) &&
+        !isHiddenItem(next, list) &&
         next.item_type === 7 &&
         (inGroup || sameTrailingIndex(it, next));
 
@@ -243,15 +264,17 @@ const displayEntries = computed<DisplayEntry[]>(() => {
   return entries;
 });
 
-function clockIdOf(item: AstroTooClockConfigItem): number {
+function clockIdOf(item: ClockConfigItem): number {
   const id = Number(item.item_value);
   return Number.isFinite(id) && id > 0 ? Math.trunc(id) : 0;
 }
 
-function clockMetaFor(item: AstroTooClockConfigItem) {
+function clockMetaFor(item: ClockConfigItem) {
   const id = clockIdOf(item);
-  const cached = id > 0 ? getClockPreview(id) : undefined;
-  const localWf = id > 0 ? localWatchfaces.value.find((w) => w.clockId === id) : undefined;
+  const cached = id > 0 ? getClockPreview(props.device.device_type, id) : undefined;
+  const localWf = isAstro.value && id > 0
+    ? localWatchfaces.value.find((w) => w.clockId === id)
+    : undefined;
   const name = cached?.name || localWf?.name || item.item_value_name || '';
   return {
     clockId: id,
@@ -269,7 +292,7 @@ const pickerSelectedClockId = computed(() => {
   return 0;
 });
 
-function openClockPickerFor(item: AstroTooClockConfigItem) {
+function openClockPickerFor(item: ClockConfigItem) {
   pickerMode.value = 'replace';
   pickerTargetItem.value = item;
   pickerAppendCtx.value = null;
@@ -287,7 +310,7 @@ function openClockPickerToAdd(entry: Extract<DisplayEntry, { kind: 'playlist-add
   pickerOpen.value = true;
 }
 
-function reindexPlaylistGroup(groupEndItem: AstroTooClockConfigItem) {
+function reindexPlaylistGroup(groupEndItem: ClockConfigItem) {
   const endIdx = items.value.indexOf(groupEndItem);
   if (endIdx < 0) return;
   let startIdx = -1;
@@ -318,7 +341,7 @@ function reindexPlaylistGroup(groupEndItem: AstroTooClockConfigItem) {
 
 function onClockPicked(payload: { clockId: number; name: string; previewUrl: string }) {
   if (payload.previewUrl) {
-    setClockPreview(payload.clockId, payload.name, payload.previewUrl);
+    setClockPreview(props.device.device_type, payload.clockId, payload.name, payload.previewUrl);
   }
   if (pickerMode.value === 'replace' && pickerTargetItem.value) {
     pickerTargetItem.value.item_value = String(payload.clockId);
@@ -330,7 +353,7 @@ function onClockPicked(payload: { clockId: number; name: string; previewUrl: str
     const endIdx = items.value.indexOf(groupEndItem);
     if (endIdx < 0) return;
 
-    const newClock: AstroTooClockConfigItem = {
+    const newClock: ClockConfigItem = {
       ...templateClock,
       item_value: String(payload.clockId),
       item_value_name: payload.name,
@@ -338,7 +361,7 @@ function onClockPicked(payload: { clockId: number; name: string; previewUrl: str
       selection_names: [...templateClock.selection_names],
     };
 
-    const insertItems: AstroTooClockConfigItem[] = [newClock];
+    const insertItems: ClockConfigItem[] = [newClock];
     if (templateTime) {
       const defaultVal = templateTime.selection_ids.includes('60')
         ? '60'
@@ -362,17 +385,17 @@ function onClockPicked(payload: { clockId: number; name: string; previewUrl: str
 }
 
 function removePlaylistSlot(
-  clockItem: AstroTooClockConfigItem,
-  timeItem: AstroTooClockConfigItem | null,
-  groupEndItem: AstroTooClockConfigItem | null,
+  clockItem: ClockConfigItem,
+  timeItem: ClockConfigItem | null,
+  groupEndItem: ClockConfigItem | null,
 ) {
-  const removeSet = new Set<AstroTooClockConfigItem>([clockItem]);
+  const removeSet = new Set<ClockConfigItem>([clockItem]);
   if (timeItem) removeSet.add(timeItem);
   items.value = items.value.filter((it) => !removeSet.has(it));
   if (groupEndItem) reindexPlaylistGroup(groupEndItem);
 }
 
-function searchOptionsFor(item: AstroTooClockConfigItem): ConfigSearchPreset[] {
+function searchOptionsFor(item: ClockConfigItem): ConfigSearchPreset[] {
   const kind = detectSearchFieldKind(item.item_id);
   const base = presetsForKind(kind);
   if (item.item_value && !base.some((p) => p.value === item.item_value)) {
@@ -384,13 +407,13 @@ function searchOptionsFor(item: AstroTooClockConfigItem): ConfigSearchPreset[] {
   return base;
 }
 
-function onSearchSelect(item: AstroTooClockConfigItem, value: string) {
+function onSearchSelect(item: ClockConfigItem, value: string) {
   item.item_value = value;
   const preset = searchOptionsFor(item).find((p) => p.value === value);
   item.item_value_name = preset ? preset.label : value;
 }
 
-function onSelectionChange(item: AstroTooClockConfigItem, value: string) {
+function onSelectionChange(item: ClockConfigItem, value: string) {
   item.item_value = value;
   const idx = item.selection_ids.indexOf(value);
   item.item_value_name = idx >= 0 ? (item.selection_names[idx] ?? value) : value;
@@ -402,7 +425,7 @@ function unixToDate(raw: string): Date | null {
   return new Date(secs * 1000);
 }
 
-function onDateChange(item: AstroTooClockConfigItem, date: Date | null) {
+function onDateChange(item: ClockConfigItem, date: Date | null) {
   if (!date) {
     item.item_value = '';
     return;
@@ -410,16 +433,16 @@ function onDateChange(item: AstroTooClockConfigItem, date: Date | null) {
   item.item_value = String(Math.floor(date.getTime() / 1000));
 }
 
-function placeholderForSearch(item: AstroTooClockConfigItem): string {
+function placeholderForSearch(item: ClockConfigItem): string {
   const kind = detectSearchFieldKind(item.item_id);
-  if (kind === 'youtube') return t('astrotoo.config.placeholderYoutube');
+  if (kind === 'youtube') return t('clockConfig.placeholderYoutube');
   if (kind === 'crypto') return 'BTC, ETH, SOL…';
   if (kind === 'usStock') return 'AAPL, NVDA, TSLA…';
   if (kind === 'currency') return 'USD, EUR, RUB…';
-  return t('astrotoo.config.placeholderGeneric');
+  return t('clockConfig.placeholderGeneric');
 }
 
-function subClockIdOf(item: AstroTooClockConfigItem): number {
+function subClockIdOf(item: ClockConfigItem): number {
   const id = Number(item.item_value);
   return Number.isFinite(id) && id > 0 ? Math.trunc(id) : 0;
 }
@@ -427,13 +450,14 @@ function subClockIdOf(item: AstroTooClockConfigItem): number {
 async function ensureSubClockOptions(clockType: number) {
   if (clockType in subClockOptions.value) return;
   try {
-    subClockOptions.value[clockType] = await astrotooGetSubClocks(
+    subClockOptions.value[clockType] = await getSubClocks(
       props.device.device_id,
+      props.device.device_type,
       clockType,
       language.value,
     );
   } catch (err) {
-    console.warn('[AstroToo] Failed to load sub-clocks for type', clockType, err);
+    console.warn('[ClockConfig] Failed to load sub-clocks for type', clockType, err);
     subClockOptions.value[clockType] = [];
   }
 }
@@ -442,24 +466,29 @@ async function loadSubClockConfig(subId: number) {
   if (!subId || subId <= 0) return;
   subConfigLoading.value[subId] = true;
   try {
-    const cfg = await astrotooGetClockConfig(props.device.device_id, subId, language.value);
+    const cfg = await getClockConfig(
+      props.device.device_id,
+      props.device.device_type,
+      subId,
+      language.value,
+    );
     subConfigs.value[subId] = cfg.items;
     const subClockIds = cfg.items
       .filter((it) => it.item_type === 34)
       .map(clockIdOf)
       .filter((id) => id > 0);
     if (subClockIds.length > 0) {
-      void prefetchClockPreviews(props.device.device_id, subClockIds);
+      void prefetchClockPreviews(props.device.device_type, props.device.device_id, subClockIds);
     }
   } catch (err) {
-    console.warn('[AstroToo] Failed to load sub-clock config', subId, err);
+    console.warn('[ClockConfig] Failed to load sub-clock config', subId, err);
     subConfigs.value[subId] = [];
   } finally {
     subConfigLoading.value[subId] = false;
   }
 }
 
-async function onSubClockChange(item: AstroTooClockConfigItem, value: string | number) {
+async function onSubClockChange(item: ClockConfigItem, value: string | number) {
   const strVal = String(value);
   item.item_value = strVal;
   const opts = subClockOptions.value[item.item_type] ?? [];
@@ -469,13 +498,17 @@ async function onSubClockChange(item: AstroTooClockConfigItem, value: string | n
   if (numId > 0) await loadSubClockConfig(numId);
 }
 
-function visibleSubItems(subId: number): AstroTooClockConfigItem[] {
-  return (subConfigs.value[subId] ?? []).filter((it) => !isHiddenItem(it));
+function visibleSubItems(subId: number): ClockConfigItem[] {
+  const list = subConfigs.value[subId] ?? [];
+  return list.filter((it) => !isHiddenItem(it, list));
 }
+
+let loadSeq = 0;
 
 async function loadConfig() {
   if (!props.clockId || props.clockId <= 0) return;
-  localWatchfaces.value = loadAstroTooWatchfaces(props.deviceIp);
+  const seq = ++loadSeq;
+  localWatchfaces.value = isAstro.value ? loadAstroTooWatchfaces(props.deviceIp) : [];
   isLoading.value = true;
   loadError.value = '';
   items.value = [];
@@ -483,13 +516,16 @@ async function loadConfig() {
   subConfigs.value = {};
   subConfigLoading.value = {};
   try {
-    const cfg = await astrotooGetClockConfig(
+    const cfg = await getClockConfig(
       props.device.device_id,
+      props.device.device_type,
       props.clockId,
       language.value,
     );
+    if (seq !== loadSeq) return;
     items.value = cfg.items;
     setClockConfigAvailability(
+      props.device.device_type,
       props.device.device_id,
       props.clockId,
       language.value,
@@ -500,7 +536,7 @@ async function loadConfig() {
       .map(clockIdOf)
       .filter((id) => id > 0);
     if (previewIds.length > 0) {
-      void prefetchClockPreviews(props.device.device_id, previewIds);
+      void prefetchClockPreviews(props.device.device_type, props.device.device_id, previewIds);
     }
     const subItems = cfg.items.filter((it) => it.item_type >= 1000 && !it.invisible);
     await Promise.allSettled(
@@ -512,15 +548,21 @@ async function loadConfig() {
       }),
     );
   } catch (err) {
-    loadError.value = String(err);
+    if (seq === loadSeq) loadError.value = String(err);
   } finally {
-    isLoading.value = false;
+    if (seq === loadSeq) isLoading.value = false;
   }
 }
 
-function toUpdates(list: AstroTooClockConfigItem[]): AstroTooClockConfigUpdateItem[] {
+function toUpdates(list: ClockConfigItem[]): ClockConfigUpdateItem[] {
   return list
-    .filter((it) => it.item_type !== 6 && it.item_type !== 26 && it.item_type !== 122)
+    .filter(
+      (it) =>
+        it.item_type !== 6 &&
+        it.item_type !== 26 &&
+        it.item_type !== 104 &&
+        it.item_type !== 122,
+    )
     .map((it) => ({
       item_type: it.item_type,
       item_id: it.item_id,
@@ -533,7 +575,6 @@ async function handleSave() {
   if (!hasDeviceId.value || isSaving.value) return;
   isSaving.value = true;
   try {
-    // Save nested sub-clock configs first so the device picks them up when the main clock refreshes.
     const savedSubs = new Set<number>();
     for (const item of items.value) {
       if (item.item_type < 1000) continue;
@@ -543,9 +584,10 @@ async function handleSave() {
       if (!subList || subList.length === 0) continue;
       const updates = toUpdates(subList);
       if (updates.length === 0) continue;
-      await astrotooSetClockConfig({
+      await setClockConfig({
         ipAddress: props.deviceIp,
         deviceId: props.device.device_id,
+        deviceType: props.device.device_type,
         clockId: subId,
         items: updates,
         applyOnDevice: false,
@@ -553,15 +595,18 @@ async function handleSave() {
       savedSubs.add(subId);
     }
 
-    await astrotooSetClockConfig({
+    await setClockConfig({
       ipAddress: props.deviceIp,
       deviceId: props.device.device_id,
+      deviceType: props.device.device_type,
       clockId: props.clockId,
       items: toUpdates(items.value),
-      applyOnDevice: true,
+      applyOnDevice: props.applyOnDevice,
+      lcdIndex: props.lcdIndex,
+      lcdIndependence: props.lcdIndependence,
     });
 
-    ElMessage.success(t('astrotoo.config.saved'));
+    ElMessage.success(props.applyOnDevice ? t('clockConfig.saved') : t('clockConfig.savedCloudOnly'));
     emit('applied', props.clockId);
     emit('update:modelValue', false);
   } catch (err) {
@@ -572,10 +617,11 @@ async function handleSave() {
 }
 
 watch(
-  () => [props.modelValue, props.clockId] as const,
+  () => [props.modelValue, props.clockId, props.deviceIp] as const,
   ([open]) => {
     if (open) void loadConfig();
   },
+  { immediate: true },
 );
 </script>
 
@@ -589,13 +635,17 @@ watch(
     <template #header>
       <div class="drawer-head">
         <div class="drawer-thumb">
-          <img v-if="previewUrl" :src="previewUrl" :alt="clockName" draggable="false" />
+          <ClockPreviewImage
+            v-if="previewUrl"
+            :src="previewUrl"
+            :alt="clockName"
+          />
           <el-icon v-else><Setting /></el-icon>
         </div>
         <div class="drawer-title-wrap">
           <div class="drawer-title">{{ clockName || `#${clockId}` }}</div>
           <div class="drawer-sub app-muted">
-            <span>{{ t('astrotoo.config.title') }}</span>
+            <span>{{ t('clockConfig.title') }}</span>
             <span class="app-mono"> · #{{ clockId }}</span>
           </div>
         </div>
@@ -605,7 +655,7 @@ watch(
     <div v-loading="isLoading" class="drawer-body">
       <el-alert
         v-if="!hasDeviceId"
-        :title="t('astrotoo.config.noDeviceId')"
+        :title="t('clockConfig.noDeviceId')"
         type="warning"
         :closable="false"
         show-icon
@@ -623,7 +673,7 @@ watch(
 
       <div v-else-if="!isLoading && !hasEditableFields" class="empty-state app-muted">
         <el-icon class="empty-icon"><Setting /></el-icon>
-        <p>{{ t('astrotoo.config.noSettings') }}</p>
+        <p>{{ t('clockConfig.noSettings') }}</p>
       </div>
 
       <template v-else>
@@ -637,14 +687,14 @@ watch(
             <button
               type="button"
               class="clock-slot-thumb"
-              :title="t('astrotoo.config.changeClock')"
+              :title="t('clockConfig.changeClock')"
               @click="openClockPickerFor(entry.clockItem)"
             >
-              <img
+              <ClockPreviewImage
                 v-if="clockMetaFor(entry.clockItem).previewUrl"
                 :src="clockMetaFor(entry.clockItem).previewUrl"
                 :alt="clockMetaFor(entry.clockItem).name || `#${clockMetaFor(entry.clockItem).clockId}`"
-                draggable="false"
+                :fallback-label="clockMetaFor(entry.clockItem).clockId ? `#${clockMetaFor(entry.clockItem).clockId}` : '—'"
               />
               <AstroTooThumb
                 v-else-if="clockMetaFor(entry.clockItem).localWatchface"
@@ -666,7 +716,7 @@ watch(
                       clockMetaFor(entry.clockItem).name ||
                       (clockMetaFor(entry.clockItem).clockId
                         ? `#${clockMetaFor(entry.clockItem).clockId}`
-                        : t('astrotoo.config.noClockSelected'))
+                        : t('clockConfig.noClockSelected'))
                     }}
                   </span>
                   <span v-if="clockMetaFor(entry.clockItem).clockId" class="clock-slot-id app-mono app-muted">
@@ -675,11 +725,11 @@ watch(
                 </div>
                 <div class="clock-slot-actions">
                   <el-button size="small" @click="openClockPickerFor(entry.clockItem)">
-                    {{ clockMetaFor(entry.clockItem).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                    {{ clockMetaFor(entry.clockItem).clockId ? t('clockConfig.changeClock') : t('clockConfig.chooseClock') }}
                   </el-button>
                   <el-tooltip
                     v-if="entry.canRemove"
-                    :content="t('astrotoo.config.removeSlot')"
+                    :content="t('clockConfig.removeSlot')"
                     placement="top"
                   >
                     <el-button
@@ -724,31 +774,29 @@ watch(
             class="slot-add-btn"
             @click="openClockPickerToAdd(entry)"
           >
-            {{ t('astrotoo.config.addSlot') }} ({{ entry.currentCount }}/{{ entry.maxSlots }})
+            {{ t('clockConfig.addSlot') }} ({{ entry.currentCount }}/{{ entry.maxSlots }})
           </el-button>
 
           <!-- Regular config items -->
           <template v-else>
-            <!-- Section header -->
             <div v-if="entry.item.item_type === 6" class="cfg-section-title">
               {{ entry.item.item_name }}
             </div>
 
-            <!-- Standalone clock selector (ItemType 34) -->
             <div v-else-if="entry.item.item_type === 34" class="cfg-field">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <div class="clock-slot-card">
                 <button
                   type="button"
                   class="clock-slot-thumb"
-                  :title="t('astrotoo.config.changeClock')"
+                  :title="t('clockConfig.changeClock')"
                   @click="openClockPickerFor(entry.item)"
                 >
-                  <img
+                  <ClockPreviewImage
                     v-if="clockMetaFor(entry.item).previewUrl"
                     :src="clockMetaFor(entry.item).previewUrl"
                     :alt="clockMetaFor(entry.item).name || `#${clockMetaFor(entry.item).clockId}`"
-                    draggable="false"
+                    :fallback-label="clockMetaFor(entry.item).clockId ? `#${clockMetaFor(entry.item).clockId}` : '—'"
                   />
                   <AstroTooThumb
                     v-else-if="clockMetaFor(entry.item).localWatchface"
@@ -768,7 +816,7 @@ watch(
                           clockMetaFor(entry.item).name ||
                           (clockMetaFor(entry.item).clockId
                             ? `#${clockMetaFor(entry.item).clockId}`
-                            : t('astrotoo.config.noClockSelected'))
+                            : t('clockConfig.noClockSelected'))
                         }}
                       </span>
                       <span v-if="clockMetaFor(entry.item).clockId" class="clock-slot-id app-mono app-muted">
@@ -776,14 +824,13 @@ watch(
                       </span>
                     </div>
                     <el-button size="small" @click="openClockPickerFor(entry.item)">
-                      {{ clockMetaFor(entry.item).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                      {{ clockMetaFor(entry.item).clockId ? t('clockConfig.changeClock') : t('clockConfig.chooseClock') }}
                     </el-button>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Switch -->
             <div v-else-if="entry.item.item_type === 2" class="cfg-switch-row">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <el-switch
@@ -793,13 +840,21 @@ watch(
               />
             </div>
 
-            <!-- Text input -->
             <div v-else-if="entry.item.item_type === 0" class="cfg-field">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <el-input v-model="entry.item.item_value" clearable />
             </div>
 
-            <!-- Select dropdown -->
+            <div v-else-if="entry.item.item_type === 23" class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-input
+                v-model="entry.item.item_value"
+                type="textarea"
+                :rows="3"
+                :placeholder="t('clockConfig.placeholderGeneric')"
+              />
+            </div>
+
             <div v-else-if="entry.item.item_type === 7" class="cfg-field">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <el-select
@@ -817,7 +872,6 @@ watch(
               </el-select>
             </div>
 
-            <!-- Unix date picker -->
             <div v-else-if="entry.item.item_type === 41" class="cfg-field">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <el-date-picker
@@ -828,7 +882,6 @@ watch(
               />
             </div>
 
-            <!-- Search / preset field (world clock, crypto, stocks, currency, youtube, etc.) -->
             <div v-else-if="entry.item.item_type === 8" class="cfg-field">
               <span class="cfg-label">
                 {{ entry.item.item_name || entry.item.item_id }}
@@ -862,10 +915,9 @@ watch(
               />
             </div>
 
-            <!-- Sub-widget selector + nested config -->
             <div v-else-if="entry.item.item_type >= 1000" class="cfg-field">
               <span class="cfg-label">
-                {{ entry.item.item_name === 'EngDispName' || !entry.item.item_name ? t('astrotoo.config.subWidget') : entry.item.item_name }}
+                {{ entry.item.item_name === 'EngDispName' || !entry.item.item_name ? t('clockConfig.subWidget') : entry.item.item_name }}
               </span>
               <el-select
                 :model-value="entry.item.item_value"
@@ -885,7 +937,9 @@ watch(
                   :value="String(opt.clock_id)"
                 >
                   <span class="sub-option">
-                    <img v-if="opt.preview_url" :src="opt.preview_url" :alt="opt.name" class="sub-option-thumb" />
+                    <span v-if="opt.preview_url" class="sub-option-thumb">
+                      <ClockPreviewImage :src="opt.preview_url" :alt="opt.name" />
+                    </span>
                     <span class="sub-option-name">{{ opt.name }}</span>
                   </span>
                 </el-option>
@@ -896,7 +950,7 @@ watch(
                 v-loading="subConfigLoading[subClockIdOf(entry.item)]"
                 class="sub-config-box"
               >
-                <div class="sub-config-head">{{ t('astrotoo.config.subSettings') }}</div>
+                <div class="sub-config-head">{{ t('clockConfig.subSettings') }}</div>
                 <div
                   v-for="(sub, sidx) in visibleSubItems(subClockIdOf(entry.item))"
                   :key="`${sub.item_type}-${sub.item_id}-${sidx}`"
@@ -911,14 +965,14 @@ watch(
                       <button
                         type="button"
                         class="clock-slot-thumb compact"
-                        :title="t('astrotoo.config.changeClock')"
+                        :title="t('clockConfig.changeClock')"
                         @click="openClockPickerFor(sub)"
                       >
-                        <img
+                        <ClockPreviewImage
                           v-if="clockMetaFor(sub).previewUrl"
                           :src="clockMetaFor(sub).previewUrl"
                           :alt="clockMetaFor(sub).name || `#${clockMetaFor(sub).clockId}`"
-                          draggable="false"
+                          :fallback-label="clockMetaFor(sub).clockId ? `#${clockMetaFor(sub).clockId}` : '—'"
                         />
                         <AstroTooThumb
                           v-else-if="clockMetaFor(sub).localWatchface"
@@ -938,7 +992,7 @@ watch(
                                 clockMetaFor(sub).name ||
                                 (clockMetaFor(sub).clockId
                                   ? `#${clockMetaFor(sub).clockId}`
-                                  : t('astrotoo.config.noClockSelected'))
+                                  : t('clockConfig.noClockSelected'))
                               }}
                             </span>
                             <span v-if="clockMetaFor(sub).clockId" class="clock-slot-id app-mono app-muted">
@@ -946,7 +1000,7 @@ watch(
                             </span>
                           </div>
                           <el-button size="small" @click="openClockPickerFor(sub)">
-                            {{ clockMetaFor(sub).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                            {{ clockMetaFor(sub).clockId ? t('clockConfig.changeClock') : t('clockConfig.chooseClock') }}
                           </el-button>
                         </div>
                       </div>
@@ -999,6 +1053,15 @@ watch(
                       clearable
                     />
                   </div>
+                  <div v-else-if="sub.item_type === 23" class="cfg-field">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <el-input
+                      v-model="sub.item_value"
+                      type="textarea"
+                      :rows="3"
+                      :placeholder="t('clockConfig.placeholderGeneric')"
+                    />
+                  </div>
                   <div v-else-if="sub.item_type === 0" class="cfg-field">
                     <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
                     <el-input v-model="sub.item_value" clearable />
@@ -1007,16 +1070,14 @@ watch(
               </div>
             </div>
 
-            <!-- OAuth / mobile app-only login notice -->
             <el-alert
-              v-else-if="entry.item.item_type === 122"
-              :title="t('astrotoo.config.appOnlyLogin')"
+              v-else-if="entry.item.item_type === 104 || entry.item.item_type === 122"
+              :title="t('clockConfig.appOnlyLogin')"
               type="info"
               :closable="false"
               show-icon
             />
 
-            <!-- Fallback generic text input -->
             <div v-else class="cfg-field">
               <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
               <el-input v-model="entry.item.item_value" />
@@ -1035,13 +1096,13 @@ watch(
           :disabled="!hasDeviceId || !hasEditableFields || isLoading"
           @click="handleSave"
         >
-          {{ t('astrotoo.config.saveAndApply') }}
+          {{ applyOnDevice ? t('clockConfig.saveAndApply') : t('clockConfig.save') }}
         </el-button>
       </div>
     </template>
   </el-drawer>
 
-  <AstroTooClockPickerDialog
+  <ClockPickerDialog
     v-model="pickerOpen"
     :device="device"
     :device-ip="deviceIp"
@@ -1070,12 +1131,6 @@ watch(
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.drawer-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .drawer-title-wrap {
@@ -1164,7 +1219,7 @@ watch(
   width: 24px;
   height: 24px;
   border-radius: 5px;
-  object-fit: cover;
+  overflow: hidden;
   background: var(--app-screen-bezel);
   flex-shrink: 0;
 }
@@ -1264,7 +1319,6 @@ watch(
   box-shadow: 0 0 0 2px var(--el-color-primary-light-5);
 }
 
-.clock-slot-thumb img,
 .clock-slot-thumb-canvas {
   display: block;
   width: 100% !important;

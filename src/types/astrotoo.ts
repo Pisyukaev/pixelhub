@@ -66,57 +66,6 @@ export interface AstroTooShareResult {
   deleted_files: number;
 }
 
-/** Mirrors `AstroTooStoreCategory` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooStoreCategory {
-  classify_id: number;
-  name: string;
-  icon_url: string;
-}
-
-/** Mirrors `AstroTooStoreClock` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooStoreClock {
-  clock_id: number;
-  name: string;
-  preview_url: string;
-  device_image_url: string;
-  clock_type: number;
-}
-
-/** Mirrors `AstroTooStoreClockDetail` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooStoreClockDetail {
-  clock_id: number;
-  name: string;
-  preview_url: string;
-  device_image_url: string;
-  items: AstroTooClockItem[];
-}
-
-/** Mirrors `AstroTooClockConfigItem` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooClockConfigItem {
-  item_type: number;
-  item_id: string;
-  item_name: string;
-  item_value: string;
-  item_value_name: string;
-  invisible: boolean;
-  selection_ids: string[];
-  selection_names: string[];
-}
-
-/** Mirrors `AstroTooClockConfig` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooClockConfig {
-  clock_id: number;
-  items: AstroTooClockConfigItem[];
-}
-
-/** Mirrors `AstroTooClockConfigUpdateItem` in `src-tauri/src/astrotoo_protocol.rs`. */
-export interface AstroTooClockConfigUpdateItem {
-  item_type: number;
-  item_id: string;
-  item_value: string;
-  item_value_name: string;
-}
-
 /** Locally persisted AstroToo watchface design (`astrotoo_watchfaces_<ip>`). */
 export interface SavedAstroTooWatchface {
   id: string;

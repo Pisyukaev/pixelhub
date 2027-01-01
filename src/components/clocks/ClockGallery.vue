@@ -3,23 +3,25 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
-import { Check, Edit, Refresh, Search, Key, Setting } from '@element-plus/icons-vue';
+import { Check, Edit, Key, Refresh, Search, Setting } from '@element-plus/icons-vue';
 
-import AstroTooThumb from './AstroTooThumb.vue';
-import AstroTooClockConfigDrawer from './AstroTooClockConfigDrawer.vue';
+import ClockPreviewImage from './ClockPreviewImage.vue';
+import ClockConfigDrawer from './ClockConfigDrawer.vue';
+import AstroTooThumb from '../astrotoo/AstroTooThumb.vue';
+import { astrotooGetDeviceClocks } from '../../api/astrotoo';
 import {
-  astrotooGetDeviceClocks,
-  astrotooGetStoreCategories,
-  astrotooGetStoreClockDetail,
-  astrotooGetStoreClocks,
-  astrotooSelectClock,
-} from '../../api/astrotoo';
+  getStoreCategories,
+  getStoreClockDetail,
+  getStoreClocks,
+  selectClock,
+} from '../../api/clockStore';
 import {
   clearClockConfigCache,
   hasClockConfig,
   prefetchClockConfigs,
   seedClockPreviews,
-} from '../../composables/useAstroTooConfigCache';
+} from '../../composables/useClockConfigCache';
+import { isAstroToo, isTimesGate } from '../../composables/useDevices';
 import { reportWriteFailure } from '../../composables/useDeviceStatus';
 import {
   createAstroTooId,
@@ -28,33 +30,52 @@ import {
   saveAstroTooWatchfaces,
 } from '../../utils/astrotooStorage';
 import type { DivoomDevice } from '../../types/device';
-import type {
-  AstroTooDeviceClock,
-  AstroTooStoreCategory,
-  AstroTooStoreClock,
-  SavedAstroTooWatchface,
-} from '../../types/astrotoo';
+import type { AstroTooDeviceClock, SavedAstroTooWatchface } from '../../types/astrotoo';
+import type { StoreCategory, StoreClock } from '../../types/clockStore';
 
 const PAGE_SIZE = 48;
 const MY_TAB = -1;
 const CLASSIC_CATEGORY_ID = 4;
 
-const props = defineProps<{
-  device: DivoomDevice;
-  deviceIp: string;
-  activeClockId: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    device: DivoomDevice;
+    deviceIp: string;
+    activeClockId?: number;
+    activeScreenClocks?: number[];
+    lcdIndex?: number;
+    lcdIndependence?: number | null;
+  }>(),
+  {
+    activeClockId: 0,
+    activeScreenClocks: () => [],
+    lcdIndex: 0,
+    lcdIndependence: null,
+  },
+);
 
 const emit = defineEmits<{
-  selected: [clockId: number];
+  selected: [clockId: number, lcdIndex?: number];
 }>();
 
 const { t, locale } = useI18n();
 const router = useRouter();
 
-const categories = ref<AstroTooStoreCategory[]>([]);
+const isAstro = computed(() => isAstroToo(props.device));
+const isTG = computed(() => isTimesGate(props.device));
+
+const selectedLcdIndex = computed(() => props.lcdIndex ?? 0);
+
+const effectiveActiveClockId = computed(() => {
+  if (isTG.value && props.activeScreenClocks.length > selectedLcdIndex.value) {
+    return props.activeScreenClocks[selectedLcdIndex.value] ?? 0;
+  }
+  return props.activeClockId ?? 0;
+});
+
+const categories = ref<StoreCategory[]>([]);
 const selectedCategory = ref<number>(MY_TAB);
-const storeClocks = ref<AstroTooStoreClock[]>([]);
+const storeClocks = ref<StoreClock[]>([]);
 const localWatchfaces = ref<SavedAstroTooWatchface[]>([]);
 const cloudClocks = ref<AstroTooDeviceClock[]>([]);
 
@@ -82,12 +103,18 @@ function openClockConfig(clockId: number, name: string, previewUrl = '') {
 }
 
 function clockHasConfig(clockId: number): boolean {
-  return hasClockConfig(props.device.device_id, clockId, storeLanguage.value);
+  return hasClockConfig(
+    props.device.device_type,
+    props.device.device_id,
+    clockId,
+    storeLanguage.value,
+  );
 }
 
 function checkVisibleConfigs(clockIds: number[]) {
   const gen = ++checkGen;
   void prefetchClockConfigs(
+    props.device.device_type,
     props.device.device_id,
     clockIds,
     storeLanguage.value,
@@ -157,11 +184,15 @@ function statusTagType(status: number | null): 'info' | 'warning' | 'success' | 
 }
 
 function reloadLocal() {
+  if (!isAstro.value) {
+    localWatchfaces.value = [];
+    return;
+  }
   localWatchfaces.value = loadAstroTooWatchfaces(props.deviceIp);
 }
 
 async function loadCloudClocks() {
-  if (!props.device.device_id) {
+  if (!isAstro.value || !props.device.device_id) {
     cloudClocks.value = [];
     return;
   }
@@ -171,7 +202,7 @@ async function loadCloudClocks() {
       checkVisibleConfigs(cloudClocks.value.map((c) => c.clock_id));
     }
   } catch (err) {
-    console.warn('[AstroToo] Failed to load device clocks:', err);
+    console.warn('[ClockGallery] Failed to load device clocks:', err);
   }
 }
 
@@ -187,8 +218,9 @@ async function loadStoreCategory(classifyId: number, reset = true) {
   try {
     const start = reset ? 1 : pageStart.value;
     const end = start + PAGE_SIZE - 1;
-    const rows = await astrotooGetStoreClocks(
+    const rows = await getStoreClocks(
       props.device.device_id,
+      props.device.device_type,
       classifyId,
       start,
       end,
@@ -203,7 +235,7 @@ async function loadStoreCategory(classifyId: number, reset = true) {
     }
     pageStart.value = start + rows.length;
     hasMore.value = rows.length >= PAGE_SIZE;
-    seedClockPreviews(rows);
+    seedClockPreviews(props.device.device_type, rows);
     checkVisibleConfigs(rows.map((r) => r.clock_id));
   } catch (err) {
     if (selectedCategory.value === classifyId) {
@@ -220,7 +252,11 @@ async function loadCatalogue(initial = false) {
   isLoadingCategories.value = true;
   storeError.value = '';
   try {
-    const list = await astrotooGetStoreCategories(props.device.device_id, storeLanguage.value);
+    const list = await getStoreCategories(
+      props.device.device_id,
+      props.device.device_type,
+      storeLanguage.value,
+    );
     const sorted = [...list].sort((a, b) => {
       if (a.classify_id === CLASSIC_CATEGORY_ID) return -1;
       if (b.classify_id === CLASSIC_CATEGORY_ID) return 1;
@@ -228,10 +264,10 @@ async function loadCatalogue(initial = false) {
     });
     categories.value = sorted;
 
-    if (initial) {
+    if (initial || (!isAstro.value && selectedCategory.value === MY_TAB)) {
       const classic = sorted.find((c) => c.classify_id === CLASSIC_CATEGORY_ID);
       const firstNonAlbum = sorted.find((c) => c.classify_id !== 100) ?? sorted[0];
-      if (myCount.value > 0) {
+      if (isAstro.value && myCount.value > 0) {
         selectedCategory.value = MY_TAB;
       } else if (classic) {
         selectedCategory.value = classic.classify_id;
@@ -271,10 +307,22 @@ async function refreshAll() {
 async function activateClock(clockId: number) {
   if (!clockId || clockId <= 0 || switchingId.value !== null) return;
   switchingId.value = clockId;
+  const lcdIndex = isTG.value ? selectedLcdIndex.value : null;
   try {
-    await astrotooSelectClock(props.deviceIp, props.device.device_id, clockId);
-    ElMessage.success(t('astrotoo.switched', { id: clockId }));
-    emit('selected', clockId);
+    await selectClock({
+      ipAddress: props.deviceIp,
+      deviceId: props.device.device_id,
+      deviceType: props.device.device_type,
+      clockId,
+      lcdIndex,
+      lcdIndependence: isTG.value ? props.lcdIndependence : null,
+    });
+    ElMessage.success(
+      isTG.value
+        ? t('clockGallery.switchedScreen', { id: clockId, screen: selectedLcdIndex.value + 1 })
+        : t('clockGallery.switched', { id: clockId }),
+    );
+    emit('selected', clockId, lcdIndex ?? undefined);
     byIdOpen.value = false;
   } catch (err) {
     reportWriteFailure(props.deviceIp, err);
@@ -290,11 +338,15 @@ function openLocalWatchface(wf: SavedAstroTooWatchface) {
   });
 }
 
-async function customizeStoreClock(clock: AstroTooStoreClock) {
-  if (importingId.value !== null) return;
+async function customizeStoreClock(clock: StoreClock) {
+  if (!isAstro.value || importingId.value !== null) return;
   importingId.value = clock.clock_id;
   try {
-    const detail = await astrotooGetStoreClockDetail(props.device.device_id, clock.clock_id);
+    const detail = await getStoreClockDetail(
+      props.device.device_id,
+      props.device.device_type,
+      clock.clock_id,
+    );
     const list = loadAstroTooWatchfaces(props.deviceIp);
     const wf: SavedAstroTooWatchface = {
       id: createAstroTooId(),
@@ -309,7 +361,7 @@ async function customizeStoreClock(clock: AstroTooStoreClock) {
     };
     list.push(wf);
     saveAstroTooWatchfaces(props.deviceIp, list);
-    ElMessage.success(t('astrotoo.gallery.importedDraft', { name: wf.name }));
+    ElMessage.success(t('clockGallery.importedDraft', { name: wf.name }));
     router.push({
       path: `/device/${encodeURIComponent(props.deviceIp)}/display`,
       query: { watchface: wf.id },
@@ -321,18 +373,21 @@ async function customizeStoreClock(clock: AstroTooStoreClock) {
   }
 }
 
-onMounted(async () => {
+async function initForDevice() {
+  selectedCategory.value = isAstro.value ? MY_TAB : CLASSIC_CATEGORY_ID;
   reloadLocal();
   await loadCloudClocks();
   await loadCatalogue(true);
+}
+
+onMounted(() => {
+  void initForDevice();
 });
 
 watch(
-  () => props.deviceIp,
-  async () => {
-    reloadLocal();
-    await loadCloudClocks();
-    await loadCatalogue(true);
+  () => [props.deviceIp, props.device.device_type] as const,
+  () => {
+    void initForDevice();
   },
 );
 </script>
@@ -341,14 +396,21 @@ watch(
   <section class="app-card gallery-card">
     <div class="app-card-header gallery-header">
       <div class="gallery-title-block">
-        <div class="app-card-title">{{ t('astrotoo.gallery.title') }}</div>
-        <div class="app-muted gallery-subtitle">{{ t('astrotoo.gallery.subtitle') }}</div>
+        <div class="gallery-title-row">
+          <div class="app-card-title">{{ t('clockGallery.title') }}</div>
+          <el-tag v-if="isTG" size="small" type="primary" effect="light" round>
+            {{ t('screenManager.screenN', { n: selectedLcdIndex + 1 }) }}
+          </el-tag>
+        </div>
+        <div class="app-muted gallery-subtitle">
+          {{ isAstro ? t('clockGallery.subtitleEditable') : t('clockGallery.subtitle') }}
+        </div>
       </div>
       <div class="gallery-tools">
         <el-input
           v-model="searchQuery"
           :prefix-icon="Search"
-          :placeholder="t('astrotoo.gallery.searchPlaceholder')"
+          :placeholder="t('clockGallery.searchPlaceholder')"
           clearable
           size="small"
           class="gallery-search"
@@ -361,17 +423,17 @@ watch(
           :teleported="true"
         >
           <template #reference>
-            <el-button size="small" :icon="Key">{{ t('astrotoo.gallery.byId') }}</el-button>
+            <el-button size="small" :icon="Key">{{ t('clockGallery.byId') }}</el-button>
           </template>
           <div class="by-id-popover">
-            <div class="by-id-label">{{ t('astrotoo.control.byIdDesc') }}</div>
+            <div class="by-id-label">{{ t('clockGallery.byIdDesc') }}</div>
             <div class="by-id-row">
               <el-input-number
                 v-model="manualClockId"
                 :min="1"
                 :controls="false"
                 size="small"
-                :placeholder="t('astrotoo.control.clockIdPlaceholder')"
+                :placeholder="t('clockGallery.clockIdPlaceholder')"
               />
               <el-button
                 type="primary"
@@ -380,7 +442,7 @@ watch(
                 :disabled="!manualClockId"
                 @click="manualClockId && activateClock(manualClockId)"
               >
-                {{ t('astrotoo.control.switch') }}
+                {{ t('clockGallery.switch') }}
               </el-button>
             </div>
           </div>
@@ -403,10 +465,10 @@ watch(
         class="gallery-tabs"
         @tab-change="(name) => selectCategory(Number(name))"
       >
-        <el-tab-pane :name="String(MY_TAB)">
+        <el-tab-pane v-if="isAstro" :name="String(MY_TAB)">
           <template #label>
             <span class="tab-label">
-              <span>{{ t('astrotoo.gallery.myTab') }}</span>
+              <span>{{ t('clockGallery.myTab') }}</span>
               <span v-if="localWatchfaces.length + cloudClocks.length" class="cat-count">
                 {{ localWatchfaces.length + filteredCloudClocks.length }}
               </span>
@@ -423,7 +485,7 @@ watch(
 
       <el-alert
         v-if="storeError && selectedCategory !== MY_TAB"
-        :title="t('astrotoo.gallery.loadError')"
+        :title="t('clockGallery.loadError')"
         :description="storeError"
         type="warning"
         :closable="false"
@@ -432,9 +494,9 @@ watch(
         <el-button size="small" @click="loadCatalogue(false)">{{ t('common.retry') }}</el-button>
       </el-alert>
 
-      <template v-if="selectedCategory === MY_TAB">
+      <template v-if="isAstro && selectedCategory === MY_TAB">
         <div v-if="filteredLocalClocks.length === 0 && filteredCloudClocks.length === 0" class="gallery-empty app-muted">
-          {{ t('astrotoo.gallery.myEmpty') }}
+          {{ t('clockGallery.myEmpty') }}
         </div>
         <div v-else class="watchface-grid">
           <div
@@ -442,7 +504,7 @@ watch(
             :key="wf.id"
             class="wf-card"
             :class="{
-              'is-active': wf.clockId > 0 && wf.clockId === activeClockId,
+              'is-active': wf.clockId > 0 && wf.clockId === effectiveActiveClockId,
               'is-loading': switchingId === wf.clockId,
             }"
             role="button"
@@ -451,13 +513,13 @@ watch(
           >
             <div class="wf-thumb-frame">
               <AstroTooThumb :watchface="wf" :size="120" class="wf-thumb-canvas" />
-              <span v-if="wf.clockId > 0 && wf.clockId === activeClockId" class="wf-active-badge">
+              <span v-if="wf.clockId > 0 && wf.clockId === effectiveActiveClockId" class="wf-active-badge">
                 <el-icon><Check /></el-icon>
               </span>
               <button
                 type="button"
                 class="wf-edit-btn"
-                :title="t('astrotoo.gallery.customize')"
+                :title="t('clockGallery.customize')"
                 @click.stop="openLocalWatchface(wf)"
               >
                 <el-icon><Edit /></el-icon>
@@ -466,7 +528,7 @@ watch(
             <div class="wf-card-name" :title="wf.name">{{ wf.name }}</div>
             <div class="wf-card-meta">
               <el-tag size="small" :type="wf.clockId > 0 ? 'success' : 'info'" effect="plain">
-                {{ wf.clockId > 0 ? t('astrotoo.gallery.onDevice') : t('astrotoo.editor.draft') }}
+                {{ wf.clockId > 0 ? t('clockGallery.onDevice') : t('astrotoo.editor.draft') }}
               </el-tag>
             </div>
           </div>
@@ -476,7 +538,7 @@ watch(
             :key="clock.clock_id"
             class="wf-card"
             :class="{
-              'is-active': clock.clock_id === activeClockId,
+              'is-active': clock.clock_id === effectiveActiveClockId,
               'is-loading': switchingId === clock.clock_id,
             }"
             role="button"
@@ -485,14 +547,14 @@ watch(
           >
             <div class="wf-thumb-frame wf-thumb-placeholder">
               <span class="wf-placeholder-text app-mono">#{{ clock.clock_id }}</span>
-              <span v-if="clock.clock_id === activeClockId" class="wf-active-badge">
+              <span v-if="clock.clock_id === effectiveActiveClockId" class="wf-active-badge">
                 <el-icon><Check /></el-icon>
               </span>
               <div v-if="clockHasConfig(clock.clock_id)" class="wf-card-actions">
                 <button
                   type="button"
                   class="wf-icon-btn"
-                  :title="t('astrotoo.control.configure')"
+                  :title="t('clockConfig.configure')"
                   @click.stop="openClockConfig(clock.clock_id, clock.name)"
                 >
                   <el-icon><Setting /></el-icon>
@@ -512,7 +574,7 @@ watch(
       <template v-else>
         <div v-loading="isLoadingClocks" class="store-grid-wrap">
           <div v-if="!isLoadingClocks && filteredStoreClocks.length === 0 && !storeError" class="gallery-empty app-muted">
-            {{ t('astrotoo.gallery.empty') }}
+            {{ t('clockGallery.empty') }}
           </div>
           <div v-else class="watchface-grid">
             <div
@@ -520,7 +582,7 @@ watch(
               :key="clock.clock_id"
               class="wf-card"
               :class="{
-                'is-active': clock.clock_id === activeClockId,
+                'is-active': clock.clock_id === effectiveActiveClockId,
                 'is-loading': switchingId === clock.clock_id,
               }"
               role="button"
@@ -528,15 +590,12 @@ watch(
               @click="activateClock(clock.clock_id)"
             >
               <div class="wf-thumb-frame">
-                <img
-                  v-if="clock.preview_url"
-                  :src="clock.preview_url"
+                <ClockPreviewImage
+                  :src="clock.preview_url || clock.device_image_url"
                   :alt="clock.name"
-                  loading="lazy"
-                  draggable="false"
+                  :fallback-label="`#${clock.clock_id}`"
                 />
-                <span v-else class="wf-placeholder-text app-mono">#{{ clock.clock_id }}</span>
-                <span v-if="clock.clock_id === activeClockId" class="wf-active-badge">
+                <span v-if="clock.clock_id === effectiveActiveClockId" class="wf-active-badge">
                   <el-icon><Check /></el-icon>
                 </span>
                 <div class="wf-card-actions">
@@ -544,15 +603,16 @@ watch(
                     v-if="clockHasConfig(clock.clock_id)"
                     type="button"
                     class="wf-icon-btn"
-                    :title="t('astrotoo.control.configure')"
-                    @click.stop="openClockConfig(clock.clock_id, clock.name, clock.preview_url)"
+                    :title="t('clockConfig.configure')"
+                    @click.stop="openClockConfig(clock.clock_id, clock.name, clock.preview_url || clock.device_image_url)"
                   >
                     <el-icon><Setting /></el-icon>
                   </button>
                   <button
+                    v-if="isAstro"
                     type="button"
                     class="wf-icon-btn"
-                    :title="t('astrotoo.gallery.customize')"
+                    :title="t('clockGallery.customize')"
                     :disabled="importingId === clock.clock_id"
                     @click.stop="customizeStoreClock(clock)"
                   >
@@ -562,21 +622,21 @@ watch(
               </div>
               <div class="wf-card-name" :title="clock.name">{{ clock.name || `#${clock.clock_id}` }}</div>
               <div class="wf-card-meta app-muted">
-                <span>{{ clock.clock_id === activeClockId ? t('astrotoo.gallery.active') : t('astrotoo.gallery.clickToShow') }}</span>
+                <span>{{ clock.clock_id === effectiveActiveClockId ? t('clockGallery.active') : t('clockGallery.clickToShow') }}</span>
               </div>
             </div>
           </div>
 
           <div v-if="hasMore && !searchQuery.trim()" class="load-more-wrap">
             <el-button :loading="isLoadingMore" @click="loadStoreCategory(selectedCategory, false)">
-              {{ t('astrotoo.gallery.loadMore') }}
+              {{ t('clockGallery.loadMore') }}
             </el-button>
           </div>
         </div>
       </template>
     </div>
 
-    <AstroTooClockConfigDrawer
+    <ClockConfigDrawer
       v-if="configTarget"
       v-model="configDrawerOpen"
       :device="device"
@@ -584,7 +644,9 @@ watch(
       :clock-id="configTarget.clockId"
       :clock-name="configTarget.name"
       :preview-url="configTarget.previewUrl"
-      @applied="(id) => emit('selected', id)"
+      :lcd-index="isTG ? selectedLcdIndex : null"
+      :lcd-independence="isTG ? lcdIndependence : null"
+      @applied="(id) => emit('selected', id, isTG ? selectedLcdIndex : undefined)"
     />
   </section>
 </template>
@@ -601,6 +663,13 @@ watch(
 
 .gallery-title-block {
   min-width: 0;
+}
+
+.gallery-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .gallery-subtitle {
@@ -699,7 +768,6 @@ watch(
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 
-.wf-thumb-frame img,
 .wf-thumb-canvas {
   display: block;
   width: 100% !important;

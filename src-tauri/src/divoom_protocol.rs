@@ -222,6 +222,15 @@ pub fn get_all_conf() -> Value {
     json!({ "Command": "Channel/GetAllConf" })
 }
 
+pub fn get_clock_info() -> Value {
+    json!({ "Command": "Channel/GetClockInfo" })
+}
+
+/// `Channel/SetClockSelectId` for single-screen LAN devices (Pixoo, Ditoo, etc.).
+pub fn set_simple_clock_select_id(clock_id: u64) -> Value {
+    json!({ "Command": "Channel/SetClockSelectId", "ClockId": clock_id })
+}
+
 /// Brightness 0..=100.
 pub fn set_brightness(value: &Number) -> Value {
     json!({ "Command": "Channel/SetBrightness", "Brightness": value })
@@ -750,6 +759,11 @@ mod tests {
     #[test]
     fn settings_payloads_match_docs() {
         assert_eq!(get_all_conf(), json!({ "Command": "Channel/GetAllConf" }));
+        assert_eq!(get_clock_info(), json!({ "Command": "Channel/GetClockInfo" }));
+        assert_eq!(
+            set_simple_clock_select_id(108),
+            json!({ "Command": "Channel/SetClockSelectId", "ClockId": 108 })
+        );
         assert_eq!(
             set_brightness(&n(100)),
             json!({ "Command": "Channel/SetBrightness", "Brightness": 100 })

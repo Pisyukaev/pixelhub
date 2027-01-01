@@ -10,14 +10,11 @@ use serde_json::{json, Value};
 
 use crate::astrotoo_protocol::{
     astrotoo_url, build_envelope, build_multipart_body, check_astrotoo_response,
-    encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id, parse_capabilities,
-    parse_clock_config, parse_clock_info, parse_device_clock_list, parse_font_list,
-    parse_share_result, parse_store_categories, parse_store_clock_detail, parse_store_clocks,
-    remap_unavailable_fonts, serialize_clock_config_items, truncate_utf8, AstroTooCapabilities,
-    AstroTooClockConfig, AstroTooClockConfigUpdateItem, AstroTooClockInfo, AstroTooClockItem,
-    AstroTooDeviceClock, AstroTooFont, AstroTooShareResult, AstroTooStoreCategory,
-    AstroTooStoreClock, AstroTooStoreClockDetail, BOUNDARY_ASSET, BOUNDARY_CREATE, BOUNDARY_PATCH,
-    CLOUD_CHINA_REVIEW_BASE, CLOUD_CHINA_STORE_BASE, DEFAULT_CATALOG_DEVICE_ID,
+    encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id, parse_capabilities, parse_clock_info,
+    parse_device_clock_list, parse_font_list, parse_share_result, remap_unavailable_fonts,
+    truncate_utf8, AstroTooCapabilities, AstroTooClockInfo, AstroTooClockItem, AstroTooDeviceClock,
+    AstroTooFont, AstroTooShareResult, BOUNDARY_ASSET, BOUNDARY_CREATE, BOUNDARY_PATCH,
+    CLOUD_CHINA_REVIEW_BASE,
 };
 
 const JSON_TIMEOUT: Duration = Duration::from_secs(10);
@@ -209,189 +206,50 @@ async fn get_device_clocks_at(
     Ok(parse_device_clock_list(&checked))
 }
 
-async fn post_store_api(
-    base_url: &str,
-    command: &str,
-    device_id: Option<u64>,
-    extra: Value,
-) -> Result<Value, String> {
-    let resolved_id = device_id
-        .filter(|&id| id > 0)
-        .unwrap_or(DEFAULT_CATALOG_DEVICE_ID);
-    let url = format!("{}/{}", base_url.trim_end_matches('/'), command.trim_start_matches('/'));
-    let envelope = build_envelope(command, Some(resolved_id), extra);
-    let response = http_client(CLOUD_TIMEOUT)?
-        .post(&url)
-        .header("Content-Type", "application/json;charset=UTF-8")
-        .json(&envelope)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Divoom store API: {}", e))?;
-
-    if !response.status().is_success() {
-        return Err(format!("Divoom store API returned HTTP {}", response.status()));
-    }
-
-    let json: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Divoom store API response: {}", e))?;
-
-    check_astrotoo_response(json)
-}
-
-async fn get_store_categories_at(
-    base_url: &str,
-    device_id: Option<u64>,
-    language: &str,
-) -> Result<Vec<AstroTooStoreCategory>, String> {
-    let checked = post_store_api(
-        base_url,
-        "Channel/StoreClockGetClassify",
-        device_id,
-        json!({
-            "Language": language,
-            "ClassifyList": [],
-        }),
-    )
-    .await?;
-    Ok(parse_store_categories(&checked))
-}
-
-async fn get_store_clocks_at(
-    base_url: &str,
-    device_id: Option<u64>,
-    classify_id: u64,
-    start_num: u32,
-    end_num: u32,
-    language: &str,
-) -> Result<Vec<AstroTooStoreClock>, String> {
-    let checked = post_store_api(
-        base_url,
-        "Channel/StoreClockGetListForAI",
-        device_id,
-        json!({
-            "Language": language,
-            "Flag": 0,
-            "ClassifyId": classify_id,
-            "StartNum": start_num,
-            "EndNum": end_num,
-            "ClockList": [],
-        }),
-    )
-    .await?;
-    Ok(parse_store_clocks(&checked))
-}
-
-async fn get_store_clock_detail_at(
-    base_url: &str,
-    device_id: Option<u64>,
-    clock_id: u64,
-) -> Result<AstroTooStoreClockDetail, String> {
-    let checked = post_store_api(
-        base_url,
-        "Device/GetClockInfoV3",
-        device_id,
-        json!({
-            "ClockId": clock_id,
-            "ParentItemId": 0,
-            "ParentClockId": 0,
-            "DeviceImageUrl": "",
-            "ItemList": [],
-        }),
-    )
-    .await?;
-    Ok(parse_store_clock_detail(&checked, clock_id))
-}
-
-async fn get_clock_config_at(
-    base_url: &str,
-    device_id: Option<u64>,
-    clock_id: u64,
-    language: &str,
-) -> Result<AstroTooClockConfig, String> {
-    let checked = post_store_api(
-        base_url,
-        "Channel/GetClockConfig",
-        device_id,
-        json!({
-            "ClockId": clock_id,
-            "Language": language,
-        }),
-    )
-    .await?;
-    Ok(parse_clock_config(&checked, clock_id))
-}
-
-async fn get_sub_clocks_at(
-    base_url: &str,
-    device_id: Option<u64>,
-    clock_type: i32,
-    language: &str,
-) -> Result<Vec<AstroTooStoreClock>, String> {
-    let checked = post_store_api(
-        base_url,
-        "Channel/GetSubClockList",
-        device_id,
-        json!({
-            "ClockType": clock_type,
-            "StartNum": 1,
-            "EndNum": 60,
-            "Language": language,
-        }),
-    )
-    .await?;
-    Ok(parse_store_clocks(&checked))
-}
-
-async fn set_clock_config_at(
-    cloud_base_url: &str,
+/// Selects a watchface on an AstroToo device over its LAN HTTP API.
+pub(crate) async fn select_astrotoo_clock(
     ip_address: &str,
     device_id: Option<u64>,
     clock_id: u64,
-    items: &[AstroTooClockConfigUpdateItem],
-    apply_on_device: bool,
 ) -> Result<(), String> {
     if clock_id == 0 {
         return Err("ClockId must be greater than 0".to_string());
     }
-    let did = device_id
-        .filter(|&id| id > 0)
-        .ok_or_else(|| "DeviceId is required to save watchface settings".to_string())?;
-
-    post_store_api(
-        cloud_base_url,
-        "Channel/SetClockConfig",
-        Some(did),
-        json!({
-            "ClockId": clock_id,
-            "ItemList": serialize_clock_config_items(items),
-        }),
+    post_divoom_api(
+        ip_address,
+        "Channel/SetClockSelectId",
+        device_id,
+        json!({ "ClockId": clock_id }),
+        JSON_TIMEOUT,
     )
-    .await?;
+    .await
+    .map(|_| ())
+}
 
-    if apply_on_device && !ip_address.trim().is_empty() {
-        // Notify AstroToo firmware best-effort, then re-select the clock so it
-        // clears its cache and pulls the updated widget parameters right away.
-        let _ = post_divoom_api(
-            ip_address,
-            "Channel/SetClockConfig",
-            Some(did),
-            json!({ "ClockId": clock_id }),
-            JSON_TIMEOUT,
-        )
-        .await;
-        post_divoom_api(
-            ip_address,
-            "Channel/SetClockSelectId",
-            Some(did),
-            json!({ "ClockId": clock_id }),
-            JSON_TIMEOUT,
-        )
-        .await?;
-    }
-
-    Ok(())
+/// Notifies AstroToo firmware after a cloud `Channel/SetClockConfig` update so
+/// it clears its cache and pulls the new widget parameters right away.
+pub(crate) async fn apply_astrotoo_clock_config(
+    ip_address: &str,
+    device_id: u64,
+    clock_id: u64,
+) -> Result<(), String> {
+    let _ = post_divoom_api(
+        ip_address,
+        "Channel/SetClockConfig",
+        Some(device_id),
+        json!({ "ClockId": clock_id }),
+        JSON_TIMEOUT,
+    )
+    .await;
+    post_divoom_api(
+        ip_address,
+        "Channel/SetClockSelectId",
+        Some(device_id),
+        json!({ "ClockId": clock_id }),
+        JSON_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -507,26 +365,6 @@ pub async fn astrotoo_get_screen_snapshot(
 }
 
 #[tauri::command]
-pub async fn astrotoo_select_clock(
-    ip_address: String,
-    device_id: Option<u64>,
-    clock_id: u64,
-) -> Result<(), String> {
-    if clock_id == 0 {
-        return Err("ClockId must be greater than 0".to_string());
-    }
-    post_divoom_api(
-        &ip_address,
-        "Channel/SetClockSelectId",
-        device_id,
-        json!({ "ClockId": clock_id }),
-        JSON_TIMEOUT,
-    )
-    .await
-    .map(|_| ())
-}
-
-#[tauri::command]
 pub async fn astrotoo_get_fonts(
     ip_address: String,
     device_id: Option<u64>,
@@ -548,98 +386,6 @@ pub async fn astrotoo_get_device_clocks(device_id: u64) -> Result<Vec<AstroTooDe
         return Err("DeviceId is required".to_string());
     }
     get_device_clocks_at(CLOUD_CHINA_REVIEW_BASE, device_id).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_get_store_categories(
-    device_id: Option<u64>,
-    language: Option<String>,
-) -> Result<Vec<AstroTooStoreCategory>, String> {
-    let lang = language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("en");
-    get_store_categories_at(CLOUD_CHINA_STORE_BASE, device_id, lang).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_get_store_clocks(
-    device_id: Option<u64>,
-    classify_id: u64,
-    start_num: Option<u32>,
-    end_num: Option<u32>,
-    language: Option<String>,
-) -> Result<Vec<AstroTooStoreClock>, String> {
-    let lang = language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("en");
-    let start = start_num.unwrap_or(1).max(1);
-    let end = end_num.unwrap_or(48).max(start);
-    get_store_clocks_at(CLOUD_CHINA_STORE_BASE, device_id, classify_id, start, end, lang).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_get_store_clock_detail(
-    device_id: Option<u64>,
-    clock_id: u64,
-) -> Result<AstroTooStoreClockDetail, String> {
-    if clock_id == 0 {
-        return Err("ClockId must be greater than 0".to_string());
-    }
-    get_store_clock_detail_at(CLOUD_CHINA_STORE_BASE, device_id, clock_id).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_get_clock_config(
-    device_id: Option<u64>,
-    clock_id: u64,
-    language: Option<String>,
-) -> Result<AstroTooClockConfig, String> {
-    if clock_id == 0 {
-        return Err("ClockId must be greater than 0".to_string());
-    }
-    let lang = language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("en");
-    get_clock_config_at(CLOUD_CHINA_STORE_BASE, device_id, clock_id, lang).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_get_sub_clocks(
-    device_id: Option<u64>,
-    clock_type: i32,
-    language: Option<String>,
-) -> Result<Vec<AstroTooStoreClock>, String> {
-    let lang = language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("en");
-    get_sub_clocks_at(CLOUD_CHINA_STORE_BASE, device_id, clock_type, lang).await
-}
-
-#[tauri::command]
-pub async fn astrotoo_set_clock_config(
-    ip_address: String,
-    device_id: Option<u64>,
-    clock_id: u64,
-    items: Vec<AstroTooClockConfigUpdateItem>,
-    apply_on_device: Option<bool>,
-) -> Result<(), String> {
-    set_clock_config_at(
-        CLOUD_CHINA_STORE_BASE,
-        &ip_address,
-        device_id,
-        clock_id,
-        &items,
-        apply_on_device.unwrap_or(true),
-    )
-    .await
 }
 
 #[tauri::command]
@@ -891,7 +637,7 @@ mod tests {
         assert_eq!(info.clock_name, "Test Face");
         assert_eq!(info.items.len(), 1);
 
-        astrotoo_select_clock(host(&s), Some(300396998), 42)
+        select_astrotoo_clock(&host(&s), Some(300396998), 42)
             .await
             .unwrap();
     }
@@ -1054,119 +800,5 @@ mod tests {
         )
         .await
         .unwrap();
-    }
-
-    #[tokio::test]
-    async fn store_catalogue_commands_parse_responses() {
-        let store = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/Channel/StoreClockGetClassify"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ReturnCode": 0,
-                "ClassifyList": [{ "ClassifyId": 4, "ClassifyName": "Classic", "FileId": "group1/c.png" }]
-            })))
-            .mount(&store)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/Channel/StoreClockGetListForAI"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ReturnCode": 0,
-                "ClockList": [{ "ClockId": 2214, "ClockName": "Minimalist Time", "ImagePixelId": "group1/m.webp" }]
-            })))
-            .mount(&store)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/Device/GetClockInfoV3"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ReturnCode": 0,
-                "ClockId": 2214,
-                "NameEn": "Minimalist Time",
-                "AppImageUrl": "group1/m.webp",
-                "DeviceImageUrl": "group1/bg.png",
-                "ItemList": [{ "disp": 4, "font": 6, "size": 96, "x": 10, "y": 20, "w": 200, "h": 80, "alig": 3 }]
-            })))
-            .mount(&store)
-            .await;
-
-        let cats = get_store_categories_at(&store.uri(), None, "en").await.unwrap();
-        assert_eq!(cats.len(), 1);
-        assert_eq!(cats[0].classify_id, 4);
-
-        let clocks = get_store_clocks_at(&store.uri(), None, 4, 1, 48, "en").await.unwrap();
-        assert_eq!(clocks.len(), 1);
-        assert_eq!(clocks[0].clock_id, 2214);
-        assert_eq!(clocks[0].preview_url, "https://f.divoom-gz.com/group1/m.webp");
-
-        let detail = get_store_clock_detail_at(&store.uri(), None, 2214).await.unwrap();
-        assert_eq!(detail.name, "Minimalist Time");
-        assert_eq!(detail.items.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn clock_config_and_sub_clocks_commands_work() {
-        let cloud = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/Channel/GetClockConfig"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ReturnCode": 0,
-                "ItemList": [
-                    { "ItemType": 8, "ItemId": "WorldTimeSearch1", "ItemName": "Time zone", "ItemValue": "MSK-3#Moscow#", "ItemValueName": "Moscow" }
-                ]
-            })))
-            .mount(&cloud)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/Channel/GetSubClockList"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ReturnCode": 0,
-                "ClockList": [{ "ClockId": 1737, "ClockName": "Cyber Currency", "ImagePixelId": "group1/cc.webp" }]
-            })))
-            .mount(&cloud)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/Channel/SetClockConfig"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ReturnCode": 0 })))
-            .expect(1)
-            .mount(&cloud)
-            .await;
-
-        let device = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/divoom_api"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ReturnCode": 0 })))
-            .expect(2)
-            .mount(&device)
-            .await;
-
-        let cfg = get_clock_config_at(&cloud.uri(), Some(300396998), 1736, "en").await.unwrap();
-        assert_eq!(cfg.items.len(), 1);
-        assert_eq!(cfg.items[0].item_id, "WorldTimeSearch1");
-
-        let subs = get_sub_clocks_at(&cloud.uri(), Some(300396998), 1012, "en").await.unwrap();
-        assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].clock_id, 1737);
-
-        let updates = vec![AstroTooClockConfigUpdateItem {
-            item_type: 8,
-            item_id: "WorldTimeSearch1".into(),
-            item_value: "MSK-3#Moscow#".into(),
-            item_value_name: "Moscow".into(),
-        }];
-        set_clock_config_at(&cloud.uri(), &host(&device), Some(300396998), 1736, &updates, true)
-            .await
-            .unwrap();
-
-        let lan_reqs = device.received_requests().await.unwrap();
-        assert_eq!(lan_reqs.len(), 2);
-        let first: Value = serde_json::from_slice(&lan_reqs[0].body).unwrap();
-        let second: Value = serde_json::from_slice(&lan_reqs[1].body).unwrap();
-        assert_eq!(first["Command"], "Channel/SetClockConfig");
-        assert_eq!(second["Command"], "Channel/SetClockSelectId");
-        assert_eq!(second["ClockId"], 1736);
-
-        let err = set_clock_config_at(&cloud.uri(), &host(&device), None, 1736, &updates, false)
-            .await
-            .unwrap_err();
-        assert!(err.contains("DeviceId"), "{err}");
     }
 }

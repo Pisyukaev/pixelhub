@@ -27,9 +27,9 @@ import {
   astrotooGetClockInfo,
   astrotooGetFonts,
   astrotooPatchWatchface,
-  astrotooSelectClock,
   astrotooShareWatchface,
 } from '../../api/astrotoo';
+import { selectClock } from '../../api/clockStore';
 import {
   ASTROTOO_ALIGN_OPTIONS,
   ASTROTOO_CANVAS_SIZE,
@@ -415,7 +415,12 @@ async function handleShowOnDevice() {
   if (!active.value || active.value.clockId <= 0 || isShowing.value) return;
   isShowing.value = true;
   try {
-    await astrotooSelectClock(props.deviceIp, props.device.device_id, active.value.clockId);
+    await selectClock({
+      ipAddress: props.deviceIp,
+      deviceId: props.device.device_id,
+      deviceType: props.device.device_type,
+      clockId: active.value.clockId,
+    });
     ElMessage.success(t('astrotoo.switched', { id: active.value.clockId }));
   } catch (err) {
     reportWriteFailure(props.deviceIp, err);

@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Monitor, SwitchButton, Operation, Picture, Odometer, Trophy, Headset, Timer, Delete } from '@element-plus/icons-vue';
+import { Monitor, SwitchButton, Operation, Grid, Picture, Odometer, Trophy, Headset, Timer, Delete } from '@element-plus/icons-vue';
 
 import DeviceScreensNow from '../components/times-gate/DeviceScreensNow.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
@@ -57,10 +57,12 @@ const tabs = computed(() =>
   isAstroTooDevice.value
     ? [
       { key: 'common', label: t('device.tabs.control'), icon: Operation },
+      { key: 'gallery', label: t('device.tabs.gallery'), icon: Grid },
       { key: 'display', label: t('device.tabs.watchface'), icon: Picture },
     ]
     : [
       { key: 'common', label: t('device.tabs.control'), icon: Operation },
+      { key: 'gallery', label: t('device.tabs.gallery'), icon: Grid },
       ...(showScreens.value ? [{ key: 'display', label: t('device.tabs.screens'), icon: Picture }] : []),
       { key: 'system', label: t('device.tabs.pcMonitor'), icon: Odometer },
       // Game and media screens use the Times Gate's five-screen layout.
@@ -149,7 +151,11 @@ async function handleReboot() {
       </div>
     </header>
 
-    <DeviceScreensNow v-if="showScreensNow && deviceIp" :device-ip="deviceIp" />
+    <DeviceScreensNow
+      v-if="showScreensNow && deviceIp"
+      :device-ip="deviceIp"
+      :selectable="route.name === 'DeviceGallery'"
+    />
 
     <nav class="tabs" role="tablist">
       <router-link v-for="tab in tabs" :key="tab.key" :to="`/device/${routeId}/${tab.key}`" class="tab"
@@ -226,6 +232,7 @@ async function handleReboot() {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   border-radius: var(--app-radius);

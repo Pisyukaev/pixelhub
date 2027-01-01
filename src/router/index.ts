@@ -3,6 +3,7 @@ import HomeView from '../views/HomeView.vue';
 import AppSettingsView from '../views/AppSettingsView.vue';
 import DeviceSettingsView from '../views/DeviceSettingsView.vue';
 import CommonSettingsView from '../views/CommonSettingsView.vue';
+import GalleryView from '../views/GalleryView.vue';
 import DisplaySettingsView from '../views/DisplaySettingsView.vue';
 import SystemMetricsView from '../views/SystemMetricsView.vue';
 import GamesView from '../views/GamesView.vue';
@@ -37,6 +38,11 @@ const router = createRouter({
           path: 'common',
           name: 'CommonSettings',
           component: CommonSettingsView,
+        },
+        {
+          path: 'gallery',
+          name: 'DeviceGallery',
+          component: GalleryView,
         },
         {
           path: 'display',
