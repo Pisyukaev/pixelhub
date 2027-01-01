@@ -4,8 +4,9 @@ import { useI18n } from 'vue-i18n';
 import { Refresh, ArrowRight, Search, Plus } from '@element-plus/icons-vue';
 
 import DeviceCardScreens from '../components/times-gate/DeviceCardScreens.vue';
+import AstroTooCardScreen from '../components/astrotoo/AstroTooCardScreen.vue';
 import DeviceStatusDot from '../components/ui/DeviceStatusDot.vue';
-import { useDevices, getDeviceRouteId, isTimesGate } from '../composables/useDevices';
+import { useDevices, getDeviceRouteId, isTimesGate, isAstroToo } from '../composables/useDevices';
 
 const { t } = useI18n();
 const { devices, isScanning, hasScanned, scan, ensureScanned, openAddDevice } = useDevices();
@@ -38,6 +39,7 @@ onMounted(() => {
         class="device-card app-card">
         <div class="device-visual">
           <DeviceCardScreens v-if="isTimesGate(device) && device.ip_address" :device-ip="device.ip_address" />
+          <AstroTooCardScreen v-else-if="isAstroToo(device) && device.ip_address" :device-ip="device.ip_address" :device-id="device.device_id" />
           <div v-else class="screens" :class="{ multi: isTimesGate(device) }">
             <span v-for="n in isTimesGate(device) ? 5 : 1" :key="n" class="screen" />
           </div>

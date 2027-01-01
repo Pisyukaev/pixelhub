@@ -5,7 +5,7 @@ import { checkDevice } from '../api/common';
 import i18n from '../i18n';
 import type { DeviceStatus } from '../types/device';
 import { sendSavedScreens } from './useDeviceMoves';
-import { useDevices } from './useDevices';
+import { isAstroToo, useDevices } from './useDevices';
 import { reapplyMediaOnReconnect } from './useMediaSession';
 import { reactivatePcMonitor } from './usePcMonitorSend';
 
@@ -29,7 +29,9 @@ let lastRound = 0;
 const RECONNECT_DELAY_MS = 3000;
 
 async function check(ip: string): Promise<DeviceStatus> {
-  const status = await checkDevice(ip);
+  const { devices } = useDevices();
+  const device = devices.value.find((d) => d.ip_address === ip) ?? null;
+  const status = await checkDevice(ip, device?.device_type);
   const previous = statuses.value[ip];
   statuses.value[ip] = status;
   if (previous === 'unreachable' && status !== 'unreachable') {
@@ -45,6 +47,9 @@ async function check(ip: string): Promise<DeviceStatus> {
  */
 async function restoreAfterReconnect(ip: string): Promise<void> {
   if (statuses.value[ip] === 'unreachable') return;
+  const { devices } = useDevices();
+  const device = devices.value.find((d) => d.ip_address === ip) ?? null;
+  if (isAstroToo(device)) return;
   console.log(`[Status] ${ip} answers again; restoring PC Monitor and saved screens`);
   await reactivatePcMonitor(ip);
   await sendSavedScreens(ip);

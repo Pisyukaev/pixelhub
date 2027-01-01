@@ -28,6 +28,7 @@ const IP_KEY_PREFIXES = [
   'ambient_light_',
   'power_schedule_',
   'tools_',
+  'astrotoo_watchfaces_',
 ];
 
 export interface IpMove {

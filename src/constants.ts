@@ -219,6 +219,7 @@ export const commands = [
 /** Model names, as `hardware_to_device_type` in divoom_protocol.rs gives them. For devices added by IP. */
 export const DEVICE_MODELS = [
   'Times Gate',
+  'AstroToo',
   'Pixoo 64',
   'Pixoo 32',
   'Pixoo 16',
@@ -228,3 +229,62 @@ export const DEVICE_MODELS = [
   'Pixoo Max',
   'Pixoo Mini',
 ] as const;
+
+// ---------------------------------------------------------------------------
+// AstroToo (Hardware 530, 480×480 square display, LAN HTTP API on port 9000)
+// ---------------------------------------------------------------------------
+
+export const ASTROTOO_CANVAS_SIZE = 480;
+
+/** AstroToo firmware AlignType: 4 = left, 3 = center, 5 = right. */
+export const ASTROTOO_ALIGN_OPTIONS: { labelKey: string; value: number }[] = [
+  { labelKey: 'alignLeft', value: 4 },
+  { labelKey: 'alignCenter', value: 3 },
+  { labelKey: 'alignRight', value: 5 },
+];
+
+export interface AstroTooDispPreset {
+  disp: number;
+  group: 'time' | 'date' | 'weather' | 'text';
+  labelKey: string;
+  sample: string;
+  defaultW: number;
+  defaultH: number;
+  defaultSize: number;
+}
+
+/** Verified display element IDs from AstroToo's `docs/generated/disp-catalog.json`. */
+export const ASTROTOO_DISP_PRESETS: AstroTooDispPreset[] = [
+  // Time
+  { disp: 4, group: 'time', labelKey: 'hourMin', sample: '12:34', defaultW: 320, defaultH: 100, defaultSize: 96 },
+  { disp: 5, group: 'time', labelKey: 'hourMinSec', sample: '12:34:56', defaultW: 380, defaultH: 90, defaultSize: 72 },
+  { disp: 3, group: 'time', labelKey: 'hour', sample: '12', defaultW: 160, defaultH: 110, defaultSize: 112 },
+  { disp: 2, group: 'time', labelKey: 'min', sample: '34', defaultW: 160, defaultH: 110, defaultSize: 112 },
+  { disp: 1, group: 'time', labelKey: 'second', sample: '56', defaultW: 120, defaultH: 70, defaultSize: 64 },
+  { disp: 15, group: 'time', labelKey: 'amPm', sample: 'PM', defaultW: 90, defaultH: 50, defaultSize: 36 },
+  // Date
+  { disp: 153, group: 'date', labelKey: 'yearMonDay', sample: '2027-01-01', defaultW: 300, defaultH: 56, defaultSize: 40 },
+  { disp: 193, group: 'date', labelKey: 'monthDayYear', sample: '01-01-2027', defaultW: 300, defaultH: 56, defaultSize: 40 },
+  { disp: 39, group: 'date', labelKey: 'engMonthDotDay', sample: 'JAN.01', defaultW: 220, defaultH: 56, defaultSize: 40 },
+  { disp: 259, group: 'date', labelKey: 'weekMonthDay', sample: 'FRI 01/01', defaultW: 280, defaultH: 56, defaultSize: 38 },
+  { disp: 6, group: 'date', labelKey: 'engWeek', sample: 'FRI', defaultW: 140, defaultH: 56, defaultSize: 40 },
+  { disp: 31, group: 'date', labelKey: 'engWeekAll', sample: 'FRIDAY', defaultW: 240, defaultH: 56, defaultSize: 38 },
+  { disp: 7, group: 'date', labelKey: 'year', sample: '2027', defaultW: 160, defaultH: 56, defaultSize: 44 },
+  { disp: 27, group: 'date', labelKey: 'engMon', sample: 'JAN', defaultW: 140, defaultH: 56, defaultSize: 40 },
+  { disp: 8, group: 'date', labelKey: 'day', sample: '01', defaultW: 100, defaultH: 56, defaultSize: 44 },
+  // Weather & sensors
+  { disp: 32, group: 'weather', labelKey: 'tempDigit', sample: '23', defaultW: 120, defaultH: 70, defaultSize: 56 },
+  { disp: 54, group: 'weather', labelKey: 'weatherWord', sample: 'SUNNY', defaultW: 220, defaultH: 56, defaultSize: 36 },
+  { disp: 19, group: 'weather', labelKey: 'noise', sample: '42 dB', defaultW: 180, defaultH: 56, defaultSize: 36 },
+  // Custom text
+  { disp: 49, group: 'text', labelKey: 'textMessage', sample: 'Hello', defaultW: 320, defaultH: 60, defaultSize: 40 },
+];
+
+export const ASTROTOO_FALLBACK_FONTS: { id: number; name: string }[] = [
+  { id: 6, name: 'OPPOSans Heavy' },
+  { id: 8, name: 'DS-Digital Bold' },
+  { id: 12, name: 'Bebas Neue' },
+  { id: 28, name: 'OPPOSans Medium' },
+  { id: 34, name: 'Digital-7' },
+  { id: 40, name: 'Tomorrow Bold' },
+];
