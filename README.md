@@ -45,13 +45,24 @@ A Divoom device usually sits on the desk next to the computer, but it's set up f
 
 ### Game screens
 - **Dota 2**: when a match starts, the screens switch to your animated hero portrait with live HP/MP bars, gold, items, KDA and score. When it ends, your own screens and dials come back.
-- Choose what each screen shows: start from a preset (Standard, Economy, Fight, Minimal) and change any screen to hero, gold, items, KDA, match, health and mana, farm (GPM / XPM) or the game clock. A screen set to "Don't change" keeps its dial or picture during the match.
+- **Counter-Strike 2**: shows health, armor/helmet/defuse kit, active weapon & ammo with official icons, money/equipment, KDA/MVP, round score, and a bomb planted/defusing countdown alert.
+- Choose what each screen shows: start from a preset and customize any screen (for example hero, gold, items, KDA or match in Dota 2; vitals, weapon, money, bomb or score in CS2). A screen set to "Don't change" keeps its dial or picture during the match.
 - Uses Valve's official Game State Integration: PixelHub writes the config into the game folder with one click. No memory reading, nothing that touches the game.
-- More games are planned.
 
 <p align="center">
   <img src="docs/screenshots/dota2-en.png" alt="Dota 2 game screens: hero, gold, items, KDA, match" width="820" />
 </p>
+
+### Now playing (Times Gate)
+- Shows the track currently playing on Windows (Spotify, browsers, VLC, Media Player, etc.) with album cover art, title, artist, and play/pause status.
+- Automatically yields to active game screens and pauses/resumes PC Monitor when sharing a screen.
+
+### Dial gallery & AstroToo
+- **Dial gallery & widget settings**: browse the Divoom watchface gallery by category or search, apply dials to any device (or to a chosen Times Gate screen), and configure widget settings and playlists right from your PC.
+- **AstroToo**: live screen snapshot, 480×480 visual watchface editor (layers, fonts, colors, background upload, cloud share), screen power, brightness, 12/24-hour time, and brightness schedule & sleep settings.
+
+### Tools
+- Countdown timer with quick presets, Pomodoro timer (configurable work/break cycles and sound chime), stopwatch, and noise meter (dB).
 
 ### PC Monitor
 - CPU, GPU and RAM load, CPU and GPU **temperatures**, disk usage.
@@ -89,7 +100,8 @@ See what each screen shows right now: dials picked in the Divoom app (with previ
 | Device | Status |
 |---|---|
 | **Times Gate** | Fully supported and tested |
-| Pixoo, Ditoo and other Wi-Fi Divoom devices | Found and listed; basic control may work but is untested. Screen editor and game screens are Times Gate only |
+| **AstroToo** | Supported: live preview, dial gallery & widget settings, 480×480 watchface editor, power, brightness, time format and schedule |
+| Pixoo, Ditoo and other Wi-Fi Divoom devices | Found and listed; dial gallery & basic control. Screen editor, game screens and Now playing are Times Gate only |
 
 Own a Pixoo or another Divoom device? [Open an issue](https://github.com/Pisyukaev/pixelhub/issues) and tell me what works. That's the fastest way to get it supported.
 
@@ -138,7 +150,7 @@ The PC Monitor page says why. Check that the `HardwareMonitorCli` service is run
 **Live values or game screens are stuck on "loading…".**
 The device downloads them from your PC, so PixelHub must be running and allowed through the firewall. On a public network profile, check that the PixelHub firewall rule is enabled.
 
-**Is it safe for Dota 2?**
+**Is it safe for Dota 2 and CS2?**
 Yes. Game State Integration is a Valve feature made for tools like this: the game sends its state to the app itself. PixelHub doesn't read game memory or change game files besides that one config.
 
 **Does it send my data anywhere?**
@@ -174,7 +186,7 @@ Bug reports, device reports and ideas are welcome in [Issues](https://github.com
 - [servoom](https://github.com/fabkury/servoom): how Divoom's dial preview format works.
 - [Divoom API docs](http://doc.divoom-gz.com/web/#/12).
 
-PixelHub is an independent project and isn't affiliated with or endorsed by Divoom. Dota 2 is a trademark of Valve Corporation.
+PixelHub is an independent project and isn't affiliated with or endorsed by Divoom. Dota 2 and Counter-Strike 2 are trademarks of Valve Corporation.
 
 ## License
 
