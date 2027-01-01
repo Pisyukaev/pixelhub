@@ -131,7 +131,7 @@ const temperatureMode = computed(() => settings.value?.temperature_mode ?? undef
           </div>
         </section>
 
-        <PowerScheduleCard v-if="deviceIp" :device-ip="deviceIp" />
+        <PowerScheduleCard v-if="deviceIp" :device-ip="deviceIp" :device-type="device?.device_type" :device-id="device?.device_id" />
 
         <LocalTokenCard v-if="showLight && deviceIp" :device-ip="deviceIp" @saved="handleTokenSaved" />
       </div>

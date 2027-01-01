@@ -240,6 +240,12 @@ pub(crate) fn value_to_bool(v: &Value) -> bool {
     }
 }
 
+pub fn parse_brightness(json: &Value) -> Option<u8> {
+    json.get("Brightness")
+        .and_then(value_to_u64)
+        .map(|v| v.min(100) as u8)
+}
+
 pub fn parse_capabilities(json: &Value) -> AstroTooCapabilities {
     AstroTooCapabilities {
         supports_clock_share: json
@@ -809,5 +815,15 @@ mod tests {
         remap_unavailable_fonts(&mut items, &fonts);
         assert_eq!(items[0].font, 6, "prefers type 1, local, lowest ID");
         assert_eq!(items[1].font, 28, "keeps available font");
+    }
+
+    #[test]
+    fn parse_brightness_parses_and_clamps() {
+        assert_eq!(parse_brightness(&json!({ "Brightness": 60 })), Some(60));
+        assert_eq!(parse_brightness(&json!({ "Brightness": "42" })), Some(42));
+        assert_eq!(parse_brightness(&json!({ "Brightness": 150 })), Some(100));
+        assert_eq!(parse_brightness(&json!({ "Brightness": 0 })), Some(0));
+        assert_eq!(parse_brightness(&json!({ "Brightness": "bad" })), None);
+        assert_eq!(parse_brightness(&json!({})), None);
     }
 }

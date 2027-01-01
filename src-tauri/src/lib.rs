@@ -163,6 +163,10 @@ pub fn run() {
             astrotoo_commands::astrotoo_create_watchface,
             astrotoo_commands::astrotoo_patch_watchface,
             astrotoo_commands::astrotoo_share_watchface,
+            astrotoo_commands::astrotoo_get_brightness,
+            astrotoo_commands::astrotoo_set_brightness,
+            astrotoo_commands::astrotoo_set_switch_screen,
+            astrotoo_commands::astrotoo_set_time24_flag,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

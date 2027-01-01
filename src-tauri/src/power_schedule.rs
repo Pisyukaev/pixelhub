@@ -82,6 +82,8 @@ fn target(s: &PowerSchedule, minute: u16, pc_idle: bool) -> Target {
 #[derive(Debug, Default)]
 struct Device {
     schedule: Option<PowerSchedule>,
+    is_astrotoo: bool,
+    device_id: Option<u64>,
     /// What the device last took from here; `None` = send it.
     sent_brightness: Option<u8>,
     sent_screen_on: Option<bool>,
@@ -105,6 +107,22 @@ fn local_minute() -> u16 {
     (now.hour() * 60 + now.minute()) as u16
 }
 
+async fn send_screen_on(ip: &str, is_astrotoo: bool, device_id: Option<u64>, on: bool) -> Result<(), String> {
+    if is_astrotoo {
+        crate::astrotoo_commands::set_astrotoo_screen_on(ip, device_id, on).await
+    } else {
+        send_command(ip, &proto::on_off_screen(&u8::from(on).into())).await.map(|_| ())
+    }
+}
+
+async fn send_brightness(ip: &str, is_astrotoo: bool, device_id: Option<u64>, brightness: u8) -> Result<(), String> {
+    if is_astrotoo {
+        crate::astrotoo_commands::set_astrotoo_brightness(ip, device_id, brightness).await
+    } else {
+        send_command(ip, &proto::set_brightness(&brightness.into())).await.map(|_| ())
+    }
+}
+
 /// Sends what changed since the last send.
 ///
 /// Verified on a real Times Gate: `Channel/SetBrightness` wakes the screens
@@ -118,7 +136,7 @@ async fn apply_device(ip: &str, device: &mut Device, minute: u16, pc_idle: bool)
 
     match want.screen_on {
         Some(on) if device.sent_screen_on != Some(on) => {
-            match send_command(ip, &proto::on_off_screen(&u8::from(on).into())).await {
+            match send_screen_on(ip, device.is_astrotoo, device.device_id, on).await {
                 Ok(_) => device.sent_screen_on = Some(on),
                 Err(e) => error = Some(e),
             }
@@ -129,7 +147,7 @@ async fn apply_device(ip: &str, device: &mut Device, minute: u16, pc_idle: bool)
             // turned off), turn them back on before sending brightness so the
             // ambient light comes back too.
             if device.sent_screen_on == Some(false) {
-                match send_command(ip, &proto::on_off_screen(&1u8.into())).await {
+                match send_screen_on(ip, device.is_astrotoo, device.device_id, true).await {
                     Ok(_) => device.sent_screen_on = None,
                     Err(e) => error = Some(e),
                 }
@@ -141,7 +159,7 @@ async fn apply_device(ip: &str, device: &mut Device, minute: u16, pc_idle: bool)
     if want.screen_on != Some(false) {
         match want.brightness {
             Some(b) if device.sent_brightness != Some(b) => {
-                match send_command(ip, &proto::set_brightness(&b.into())).await {
+                match send_brightness(ip, device.is_astrotoo, device.device_id, b).await {
                     Ok(_) => device.sent_brightness = Some(b),
                     Err(e) => error = Some(e),
                 }
@@ -182,14 +200,23 @@ pub async fn run() {
 /// Sets (or with `None` removes) the schedule of the device at `ip_address`
 /// and applies it at once. The same settings again change nothing.
 #[tauri::command]
-pub async fn set_power_schedule(ip_address: String, schedule: Option<PowerSchedule>) {
-    let mut restore_on = false;
+pub async fn set_power_schedule(
+    ip_address: String,
+    schedule: Option<PowerSchedule>,
+    device_type: Option<String>,
+    device_id: Option<u64>,
+) {
+    let is_astrotoo = device_type.as_deref() == Some("AstroToo");
+    let mut restore_on: Option<(bool, Option<u64>)> = None;
     {
         let mut devices = DEVICES.lock().await;
         match schedule {
             Some(schedule) => {
                 let device = devices.entry(ip_address.clone()).or_default();
-                if device.schedule.as_ref() != Some(&schedule) {
+                let transport_changed = device.is_astrotoo != is_astrotoo;
+                device.is_astrotoo = is_astrotoo;
+                device.device_id = device_id;
+                if device.schedule.as_ref() != Some(&schedule) || transport_changed {
                     // Keep `sent_screen_on` so we know whether we turned the screens off.
                     device.schedule = Some(schedule);
                     device.sent_brightness = None;
@@ -198,13 +225,15 @@ pub async fn set_power_schedule(ip_address: String, schedule: Option<PowerSchedu
             }
             None => {
                 if let Some(prev) = devices.remove(&ip_address) {
-                    restore_on = prev.sent_screen_on == Some(false);
+                    if prev.sent_screen_on == Some(false) {
+                        restore_on = Some((prev.is_astrotoo, prev.device_id));
+                    }
                 }
             }
         }
     }
-    if restore_on {
-        let _ = send_command(&ip_address, &proto::on_off_screen(&1u8.into())).await;
+    if let Some((restore_is_astrotoo, restore_device_id)) = restore_on {
+        let _ = send_screen_on(&ip_address, restore_is_astrotoo, restore_device_id, true).await;
     }
     WAKE.notify_one();
 }
@@ -504,5 +533,37 @@ mod tests {
                 json!({ "Command": "Channel/SetBrightness", "Brightness": 20 }),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn astrotoo_schedule_posts_to_divoom_api() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ReturnCode": 0 })))
+            .mount(&server)
+            .await;
+
+        let ip = host(&server);
+        let mut d = Device {
+            schedule: Some(PowerSchedule { off_when_idle: true, ..schedule() }),
+            is_astrotoo: true,
+            device_id: Some(300493649),
+            ..Default::default()
+        };
+
+        apply_device(&ip, &mut d, hm(12, 0), false).await;
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        let p0: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        let p1: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(p0["Command"], "Channel/OnOffScreen");
+        assert_eq!(p0["OnOff"], 1);
+        assert_eq!(p0["DeviceType"], "AstroToo");
+        assert_eq!(p0["DeviceId"], 300493649);
+        assert_eq!(p1["Command"], "Channel/SetBrightness");
+        assert_eq!(p1["Brightness"], 80);
+        assert_eq!(p1["DeviceType"], "AstroToo");
+        assert_eq!(p1["DeviceId"], 300493649);
     }
 }

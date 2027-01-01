@@ -81,10 +81,15 @@ const DEVICE_COMMANDS = new Set([
   'astrotoo_get_capabilities', 'astrotoo_get_clock_info', 'astrotoo_get_screen_snapshot',
   'astrotoo_get_fonts', 'astrotoo_create_watchface',
   'astrotoo_patch_watchface', 'astrotoo_share_watchface',
+  'astrotoo_get_brightness', 'astrotoo_set_brightness',
+  'astrotoo_set_switch_screen', 'astrotoo_set_time24_flag',
 ]);
 
 // Mock AstroToo state (480×480 square display, LAN HTTP API on port 9000).
 let astrotooNextClockId = 60002;
+let astrotooBrightness = 80;
+let astrotooScreenOn = true;
+let astrotooTime24 = true;
 const astrotooClockInfo = {
   clock_id: 60001,
   clock_name: 'Astro Neon',
@@ -847,6 +852,22 @@ export function installTauriMock() {
       case 'astrotoo_get_screen_snapshot':
         await delay(150);
         return mockAstroTooSnapshot();
+      case 'astrotoo_get_brightness':
+        await delay(120);
+        return astrotooScreenOn ? astrotooBrightness : 0;
+      case 'astrotoo_set_brightness': {
+        const b = Math.max(0, Math.min(100, Math.round(Number(args.brightness) || 0)));
+        astrotooBrightness = b;
+        astrotooScreenOn = b > 0;
+        return null;
+      }
+      case 'astrotoo_set_switch_screen':
+        astrotooScreenOn = Boolean(args.on);
+        return null;
+      case 'astrotoo_set_time24_flag':
+        astrotooTime24 = Boolean(args.is24h);
+        void astrotooTime24;
+        return null;
       case 'select_clock': {
         await delay(150);
         const cid = Number(args.clockId) || 0;
