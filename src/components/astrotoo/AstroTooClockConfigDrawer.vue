@@ -2,24 +2,35 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
-import { Setting } from '@element-plus/icons-vue';
+import { Delete, Plus, Setting } from '@element-plus/icons-vue';
 
+import AstroTooClockPickerDialog from './AstroTooClockPickerDialog.vue';
+import AstroTooThumb from './AstroTooThumb.vue';
 import {
   astrotooGetClockConfig,
   astrotooGetSubClocks,
   astrotooSetClockConfig,
 } from '../../api/astrotoo';
+import {
+  getClockPreview,
+  hasEditableClockConfig,
+  prefetchClockPreviews,
+  setClockConfigAvailability,
+  setClockPreview,
+} from '../../composables/useAstroTooConfigCache';
 import { reportWriteFailure } from '../../composables/useDeviceStatus';
 import {
   detectSearchFieldKind,
   presetsForKind,
   type ConfigSearchPreset,
 } from '../../utils/astrotooConfigPresets';
+import { loadAstroTooWatchfaces } from '../../utils/astrotooStorage';
 import type { DivoomDevice } from '../../types/device';
 import type {
   AstroTooClockConfigItem,
   AstroTooClockConfigUpdateItem,
   AstroTooStoreClock,
+  SavedAstroTooWatchface,
 } from '../../types/astrotoo';
 
 const props = defineProps<{
@@ -48,21 +59,317 @@ const subClockOptions = ref<Record<number, AstroTooStoreClock[]>>({});
 /** Nested editable configs keyed by SubClockId. */
 const subConfigs = ref<Record<number, AstroTooClockConfigItem[]>>({});
 const subConfigLoading = ref<Record<number, boolean>>({});
+const localWatchfaces = ref<SavedAstroTooWatchface[]>([]);
+
+const pickerOpen = ref(false);
+const pickerMode = ref<'replace' | 'append'>('replace');
+const pickerTargetItem = ref<AstroTooClockConfigItem | null>(null);
+const pickerAppendCtx = ref<{
+  groupEndItem: AstroTooClockConfigItem;
+  templateClock: AstroTooClockConfigItem;
+  templateTime: AstroTooClockConfigItem | null;
+} | null>(null);
 
 const language = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
 const hasDeviceId = computed(() => !!props.device.device_id && props.device.device_id > 0);
 
-const visibleItems = computed(() =>
-  items.value.filter(
-    (it) => !it.invisible && it.item_type !== 62 && it.item_type !== 63,
-  ),
-);
-const hasEditableFields = computed(() =>
-  visibleItems.value.some((it) => it.item_type !== 6),
-);
+const hasEditableFields = computed(() => hasEditableClockConfig(items.value));
 
 function isHiddenItem(it: AstroTooClockConfigItem): boolean {
-  return it.invisible || it.item_type === 62 || it.item_type === 63;
+  return (
+    it.invisible ||
+    it.item_type === 26 ||
+    it.item_type === 62 ||
+    it.item_type === 63
+  );
+}
+
+type DisplayEntry =
+  | {
+      kind: 'playlist-slot';
+      key: string;
+      slotIndex: number;
+      clockItem: AstroTooClockConfigItem;
+      timeItem: AstroTooClockConfigItem | null;
+      groupEndItem: AstroTooClockConfigItem | null;
+      canRemove: boolean;
+    }
+  | {
+      kind: 'playlist-add';
+      key: string;
+      groupEndItem: AstroTooClockConfigItem;
+      templateClock: AstroTooClockConfigItem;
+      templateTime: AstroTooClockConfigItem | null;
+      currentCount: number;
+      maxSlots: number;
+    }
+  | {
+      kind: 'item';
+      key: string;
+      item: AstroTooClockConfigItem;
+    };
+
+function trailingIndexOf(itemId: string): string | null {
+  const m = itemId.match(/(\d+)$/);
+  return m ? m[1] : null;
+}
+
+function sameTrailingIndex(a: AstroTooClockConfigItem, b: AstroTooClockConfigItem): boolean {
+  const ia = trailingIndexOf(a.item_id);
+  const ib = trailingIndexOf(b.item_id);
+  return ia !== null && ia === ib;
+}
+
+const displayEntries = computed<DisplayEntry[]>(() => {
+  const entries: DisplayEntry[] = [];
+  const list = items.value;
+
+  let groupStartIdx = -1;
+  let groupEndItem: AstroTooClockConfigItem | null = null;
+  let maxSlots = 10;
+  let groupSlots: { clockItem: AstroTooClockConfigItem; timeItem: AstroTooClockConfigItem | null }[] = [];
+
+  // First pass: map each group end index so slots know their closing marker and slot count.
+  const groupInfoByStart = new Map<
+    number,
+    { endItem: AstroTooClockConfigItem; endIdx: number; maxSlots: number; slotCount: number }
+  >();
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].item_type === 63) {
+      let endIdx = -1;
+      let count = 0;
+      for (let j = i + 1; j < list.length; j++) {
+        if (list[j].item_type === 62) {
+          endIdx = j;
+          break;
+        }
+        if (list[j].item_type === 34 && !list[j].invisible) count++;
+      }
+      if (endIdx >= 0 && count > 0) {
+        const parsedMax = Number(list[i].item_value_name);
+        groupInfoByStart.set(i, {
+          endItem: list[endIdx],
+          endIdx,
+          maxSlots: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.trunc(parsedMax) : 10,
+          slotCount: count,
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+
+    if (it.item_type === 63) {
+      const info = groupInfoByStart.get(i);
+      if (info) {
+        groupStartIdx = i;
+        groupEndItem = info.endItem;
+        maxSlots = info.maxSlots;
+        groupSlots = [];
+      }
+      continue;
+    }
+
+    if (it.item_type === 62) {
+      if (groupStartIdx >= 0 && groupEndItem === it && groupSlots.length > 0 && groupSlots.length < maxSlots) {
+        const first = groupSlots[0];
+        entries.push({
+          kind: 'playlist-add',
+          key: `add-${i}-${it.item_id}`,
+          groupEndItem: it,
+          templateClock: first.clockItem,
+          templateTime: first.timeItem,
+          currentCount: groupSlots.length,
+          maxSlots,
+        });
+      }
+      groupStartIdx = -1;
+      groupEndItem = null;
+      groupSlots = [];
+      continue;
+    }
+
+    if (isHiddenItem(it)) continue;
+
+    if (it.item_type === 34) {
+      const next = i + 1 < list.length ? list[i + 1] : null;
+      const inGroup = groupStartIdx >= 0 && groupEndItem !== null;
+      const pairNext =
+        next &&
+        !isHiddenItem(next) &&
+        next.item_type === 7 &&
+        (inGroup || sameTrailingIndex(it, next));
+
+      const timeItem = pairNext ? next : null;
+      if (pairNext) i++;
+
+      if (inGroup && groupEndItem) {
+        const info = groupInfoByStart.get(groupStartIdx);
+        groupSlots.push({ clockItem: it, timeItem });
+        entries.push({
+          kind: 'playlist-slot',
+          key: `slot-${groupStartIdx}-${groupSlots.length}-${it.item_id}`,
+          slotIndex: groupSlots.length,
+          clockItem: it,
+          timeItem,
+          groupEndItem,
+          canRemove: (info?.slotCount ?? 0) > 1,
+        });
+        continue;
+      }
+
+      if (timeItem) {
+        entries.push({
+          kind: 'playlist-slot',
+          key: `pair-${i}-${it.item_id}`,
+          slotIndex: 0,
+          clockItem: it,
+          timeItem,
+          groupEndItem: null,
+          canRemove: false,
+        });
+        continue;
+      }
+    }
+
+    entries.push({
+      kind: 'item',
+      key: `${it.item_type}-${it.item_id}-${i}`,
+      item: it,
+    });
+  }
+
+  return entries;
+});
+
+function clockIdOf(item: AstroTooClockConfigItem): number {
+  const id = Number(item.item_value);
+  return Number.isFinite(id) && id > 0 ? Math.trunc(id) : 0;
+}
+
+function clockMetaFor(item: AstroTooClockConfigItem) {
+  const id = clockIdOf(item);
+  const cached = id > 0 ? getClockPreview(id) : undefined;
+  const localWf = id > 0 ? localWatchfaces.value.find((w) => w.clockId === id) : undefined;
+  const name = cached?.name || localWf?.name || item.item_value_name || '';
+  return {
+    clockId: id,
+    name,
+    previewUrl: cached?.previewUrl || '',
+    localWatchface: localWf ?? null,
+    isLoadingPreview: Boolean(cached?.loading),
+  };
+}
+
+const pickerSelectedClockId = computed(() => {
+  if (pickerMode.value === 'replace' && pickerTargetItem.value) {
+    return clockIdOf(pickerTargetItem.value);
+  }
+  return 0;
+});
+
+function openClockPickerFor(item: AstroTooClockConfigItem) {
+  pickerMode.value = 'replace';
+  pickerTargetItem.value = item;
+  pickerAppendCtx.value = null;
+  pickerOpen.value = true;
+}
+
+function openClockPickerToAdd(entry: Extract<DisplayEntry, { kind: 'playlist-add' }>) {
+  pickerMode.value = 'append';
+  pickerTargetItem.value = null;
+  pickerAppendCtx.value = {
+    groupEndItem: entry.groupEndItem,
+    templateClock: entry.templateClock,
+    templateTime: entry.templateTime,
+  };
+  pickerOpen.value = true;
+}
+
+function reindexPlaylistGroup(groupEndItem: AstroTooClockConfigItem) {
+  const endIdx = items.value.indexOf(groupEndItem);
+  if (endIdx < 0) return;
+  let startIdx = -1;
+  for (let i = endIdx - 1; i >= 0; i--) {
+    if (items.value[i].item_type === 63) {
+      startIdx = i;
+      break;
+    }
+  }
+  if (startIdx < 0) return;
+
+  let slotNum = 0;
+  for (let i = startIdx + 1; i < endIdx; i++) {
+    const it = items.value[i];
+    if (it.item_type === 34) {
+      const prefix = it.item_id.replace(/\d+$/, '');
+      it.item_id = `${prefix}${slotNum}`;
+      const next = i + 1 < endIdx ? items.value[i + 1] : null;
+      if (next && next.item_type === 7) {
+        const nextPrefix = next.item_id.replace(/\d+$/, '');
+        next.item_id = `${nextPrefix}${slotNum}`;
+        i++;
+      }
+      slotNum++;
+    }
+  }
+}
+
+function onClockPicked(payload: { clockId: number; name: string; previewUrl: string }) {
+  if (payload.previewUrl) {
+    setClockPreview(payload.clockId, payload.name, payload.previewUrl);
+  }
+  if (pickerMode.value === 'replace' && pickerTargetItem.value) {
+    pickerTargetItem.value.item_value = String(payload.clockId);
+    pickerTargetItem.value.item_value_name = payload.name;
+    return;
+  }
+  if (pickerMode.value === 'append' && pickerAppendCtx.value) {
+    const { groupEndItem, templateClock, templateTime } = pickerAppendCtx.value;
+    const endIdx = items.value.indexOf(groupEndItem);
+    if (endIdx < 0) return;
+
+    const newClock: AstroTooClockConfigItem = {
+      ...templateClock,
+      item_value: String(payload.clockId),
+      item_value_name: payload.name,
+      selection_ids: [...templateClock.selection_ids],
+      selection_names: [...templateClock.selection_names],
+    };
+
+    const insertItems: AstroTooClockConfigItem[] = [newClock];
+    if (templateTime) {
+      const defaultVal = templateTime.selection_ids.includes('60')
+        ? '60'
+        : templateTime.item_value;
+      const defaultIdx = templateTime.selection_ids.indexOf(defaultVal);
+      insertItems.push({
+        ...templateTime,
+        item_value: defaultVal,
+        item_value_name:
+          defaultIdx >= 0
+            ? (templateTime.selection_names[defaultIdx] ?? defaultVal)
+            : templateTime.item_value_name,
+        selection_ids: [...templateTime.selection_ids],
+        selection_names: [...templateTime.selection_names],
+      });
+    }
+
+    items.value.splice(endIdx, 0, ...insertItems);
+    reindexPlaylistGroup(groupEndItem);
+  }
+}
+
+function removePlaylistSlot(
+  clockItem: AstroTooClockConfigItem,
+  timeItem: AstroTooClockConfigItem | null,
+  groupEndItem: AstroTooClockConfigItem | null,
+) {
+  const removeSet = new Set<AstroTooClockConfigItem>([clockItem]);
+  if (timeItem) removeSet.add(timeItem);
+  items.value = items.value.filter((it) => !removeSet.has(it));
+  if (groupEndItem) reindexPlaylistGroup(groupEndItem);
 }
 
 function searchOptionsFor(item: AstroTooClockConfigItem): ConfigSearchPreset[] {
@@ -137,6 +444,13 @@ async function loadSubClockConfig(subId: number) {
   try {
     const cfg = await astrotooGetClockConfig(props.device.device_id, subId, language.value);
     subConfigs.value[subId] = cfg.items;
+    const subClockIds = cfg.items
+      .filter((it) => it.item_type === 34)
+      .map(clockIdOf)
+      .filter((id) => id > 0);
+    if (subClockIds.length > 0) {
+      void prefetchClockPreviews(props.device.device_id, subClockIds);
+    }
   } catch (err) {
     console.warn('[AstroToo] Failed to load sub-clock config', subId, err);
     subConfigs.value[subId] = [];
@@ -161,6 +475,7 @@ function visibleSubItems(subId: number): AstroTooClockConfigItem[] {
 
 async function loadConfig() {
   if (!props.clockId || props.clockId <= 0) return;
+  localWatchfaces.value = loadAstroTooWatchfaces(props.deviceIp);
   isLoading.value = true;
   loadError.value = '';
   items.value = [];
@@ -174,6 +489,19 @@ async function loadConfig() {
       language.value,
     );
     items.value = cfg.items;
+    setClockConfigAvailability(
+      props.device.device_id,
+      props.clockId,
+      language.value,
+      hasEditableClockConfig(cfg.items),
+    );
+    const previewIds = cfg.items
+      .filter((it) => it.item_type === 34)
+      .map(clockIdOf)
+      .filter((id) => id > 0);
+    if (previewIds.length > 0) {
+      void prefetchClockPreviews(props.device.device_id, previewIds);
+    }
     const subItems = cfg.items.filter((it) => it.item_type >= 1000 && !it.invisible);
     await Promise.allSettled(
       subItems.flatMap((it) => {
@@ -192,7 +520,7 @@ async function loadConfig() {
 
 function toUpdates(list: AstroTooClockConfigItem[]): AstroTooClockConfigUpdateItem[] {
   return list
-    .filter((it) => it.item_type !== 6 && it.item_type !== 122)
+    .filter((it) => it.item_type !== 6 && it.item_type !== 26 && it.item_type !== 122)
     .map((it) => ({
       item_type: it.item_type,
       item_id: it.item_id,
@@ -300,206 +628,400 @@ watch(
 
       <template v-else>
         <div
-          v-for="(item, idx) in visibleItems"
-          :key="`${item.item_type}-${item.item_id}-${idx}`"
+          v-for="entry in displayEntries"
+          :key="entry.key"
           class="cfg-block"
         >
-          <!-- Section header -->
-          <div v-if="item.item_type === 6" class="cfg-section-title">
-            {{ item.item_name }}
-          </div>
-
-          <!-- Switch -->
-          <div v-else-if="item.item_type === 2" class="cfg-switch-row">
-            <span class="cfg-label">{{ item.item_name || item.item_id }}</span>
-            <el-switch
-              v-model="item.item_value"
-              active-value="1"
-              inactive-value="0"
-            />
-          </div>
-
-          <!-- Text input -->
-          <div v-else-if="item.item_type === 0" class="cfg-field">
-            <span class="cfg-label">{{ item.item_name || item.item_id }}</span>
-            <el-input v-model="item.item_value" clearable />
-          </div>
-
-          <!-- Select dropdown -->
-          <div v-else-if="item.item_type === 7" class="cfg-field">
-            <span class="cfg-label">{{ item.item_name || item.item_id }}</span>
-            <el-select
-              :model-value="item.item_value"
-              fit-input-width
-              placement="bottom-start"
-              @change="(v: string) => onSelectionChange(item, v)"
+          <!-- Repeatable playlist slot (Select clock + Play time) -->
+          <div v-if="entry.kind === 'playlist-slot'" class="clock-slot-card">
+            <button
+              type="button"
+              class="clock-slot-thumb"
+              :title="t('astrotoo.config.changeClock')"
+              @click="openClockPickerFor(entry.clockItem)"
             >
-              <el-option
-                v-for="(sid, sidx) in item.selection_ids"
-                :key="sid"
-                :label="item.selection_names[sidx] ?? sid"
-                :value="sid"
+              <img
+                v-if="clockMetaFor(entry.clockItem).previewUrl"
+                :src="clockMetaFor(entry.clockItem).previewUrl"
+                :alt="clockMetaFor(entry.clockItem).name || `#${clockMetaFor(entry.clockItem).clockId}`"
+                draggable="false"
               />
-            </el-select>
-          </div>
-
-          <!-- Unix date picker -->
-          <div v-else-if="item.item_type === 41" class="cfg-field">
-            <span class="cfg-label">{{ item.item_name || item.item_id }}</span>
-            <el-date-picker
-              :model-value="unixToDate(item.item_value)"
-              type="date"
-              style="width: 100%"
-              @update:model-value="(d: Date | null) => onDateChange(item, d)"
-            />
-          </div>
-
-          <!-- Search / preset field (world clock, crypto, stocks, currency, youtube, etc.) -->
-          <div v-else-if="item.item_type === 8" class="cfg-field">
-            <span class="cfg-label">
-              {{ item.item_name || item.item_id }}
-              <span v-if="item.item_value_name && searchOptionsFor(item).length === 0" class="cfg-hint">
-                ({{ item.item_value_name }})
+              <AstroTooThumb
+                v-else-if="clockMetaFor(entry.clockItem).localWatchface"
+                :watchface="clockMetaFor(entry.clockItem).localWatchface!"
+                :size="56"
+                class="clock-slot-thumb-canvas"
+              />
+              <span v-else class="clock-slot-thumb-fallback app-mono">
+                {{ clockMetaFor(entry.clockItem).clockId ? `#${clockMetaFor(entry.clockItem).clockId}` : '—' }}
               </span>
-            </span>
-            <el-select
-              v-if="searchOptionsFor(item).length > 0"
-              :model-value="item.item_value"
-              filterable
-              allow-create
-              default-first-option
-              fit-input-width
-              placement="bottom-start"
-              :placeholder="placeholderForSearch(item)"
-              @change="(v: string) => onSearchSelect(item, v)"
-            >
-              <el-option
-                v-for="opt in searchOptionsFor(item)"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-            <el-input
-              v-else
-              v-model="item.item_value"
-              :placeholder="placeholderForSearch(item)"
-              clearable
-            />
-          </div>
+            </button>
 
-          <!-- Sub-widget selector + nested config -->
-          <div v-else-if="item.item_type >= 1000" class="cfg-field">
-            <span class="cfg-label">
-              {{ item.item_name === 'EngDispName' || !item.item_name ? t('astrotoo.config.subWidget') : item.item_name }}
-            </span>
-            <el-select
-              :model-value="item.item_value"
-              fit-input-width
-              placement="bottom-start"
-              @change="(v: string) => onSubClockChange(item, v)"
-            >
-              <el-option
-                v-if="item.item_value && !(subClockOptions[item.item_type] ?? []).some((o) => String(o.clock_id) === item.item_value)"
-                :label="item.item_value_name || `#${item.item_value}`"
-                :value="item.item_value"
-              />
-              <el-option
-                v-for="opt in subClockOptions[item.item_type] ?? []"
-                :key="opt.clock_id"
-                :label="opt.name"
-                :value="String(opt.clock_id)"
-              >
-                <span class="sub-option">
-                  <img v-if="opt.preview_url" :src="opt.preview_url" :alt="opt.name" class="sub-option-thumb" />
-                  <span class="sub-option-name">{{ opt.name }}</span>
+            <div class="clock-slot-main">
+              <div class="clock-slot-top">
+                <div class="clock-slot-title-wrap">
+                  <span v-if="entry.slotIndex > 0" class="clock-slot-index">#{{ entry.slotIndex }}</span>
+                  <span class="clock-slot-name" :title="clockMetaFor(entry.clockItem).name">
+                    {{
+                      clockMetaFor(entry.clockItem).name ||
+                      (clockMetaFor(entry.clockItem).clockId
+                        ? `#${clockMetaFor(entry.clockItem).clockId}`
+                        : t('astrotoo.config.noClockSelected'))
+                    }}
+                  </span>
+                  <span v-if="clockMetaFor(entry.clockItem).clockId" class="clock-slot-id app-mono app-muted">
+                    #{{ clockMetaFor(entry.clockItem).clockId }}
+                  </span>
+                </div>
+                <div class="clock-slot-actions">
+                  <el-button size="small" @click="openClockPickerFor(entry.clockItem)">
+                    {{ clockMetaFor(entry.clockItem).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                  </el-button>
+                  <el-tooltip
+                    v-if="entry.canRemove"
+                    :content="t('astrotoo.config.removeSlot')"
+                    placement="top"
+                  >
+                    <el-button
+                      size="small"
+                      text
+                      circle
+                      class="slot-remove-btn"
+                      :icon="Delete"
+                      @click="removePlaylistSlot(entry.clockItem, entry.timeItem, entry.groupEndItem)"
+                    />
+                  </el-tooltip>
+                </div>
+              </div>
+
+              <div v-if="entry.timeItem" class="clock-slot-time-row">
+                <span class="clock-slot-time-label app-muted">
+                  {{ entry.timeItem.item_name || entry.timeItem.item_id }}
                 </span>
-              </el-option>
-            </el-select>
-
-            <div
-              v-if="subClockIdOf(item) > 0 && (subConfigLoading[subClockIdOf(item)] || visibleSubItems(subClockIdOf(item)).length > 0)"
-              v-loading="subConfigLoading[subClockIdOf(item)]"
-              class="sub-config-box"
-            >
-              <div class="sub-config-head">{{ t('astrotoo.config.subSettings') }}</div>
-              <div
-                v-for="(sub, sidx) in visibleSubItems(subClockIdOf(item))"
-                :key="`${sub.item_type}-${sub.item_id}-${sidx}`"
-                class="cfg-block"
-              >
-                <div v-if="sub.item_type === 6" class="cfg-section-title small">
-                  {{ sub.item_name }}
-                </div>
-                <div v-else-if="sub.item_type === 2" class="cfg-switch-row">
-                  <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
-                  <el-switch v-model="sub.item_value" active-value="1" inactive-value="0" />
-                </div>
-                <div v-else-if="sub.item_type === 7" class="cfg-field">
-                  <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
-                  <el-select
-                    :model-value="sub.item_value"
-                    fit-input-width
-                    placement="bottom-start"
-                    @change="(v: string) => onSelectionChange(sub, v)"
-                  >
-                    <el-option
-                      v-for="(sid, oidx) in sub.selection_ids"
-                      :key="sid"
-                      :label="sub.selection_names[oidx] ?? sid"
-                      :value="sid"
-                    />
-                  </el-select>
-                </div>
-                <div v-else-if="sub.item_type === 8" class="cfg-field">
-                  <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
-                  <el-select
-                    v-if="searchOptionsFor(sub).length > 0"
-                    :model-value="sub.item_value"
-                    filterable
-                    allow-create
-                    default-first-option
-                    fit-input-width
-                    placement="bottom-start"
-                    :placeholder="placeholderForSearch(sub)"
-                    @change="(v: string) => onSearchSelect(sub, v)"
-                  >
-                    <el-option
-                      v-for="opt in searchOptionsFor(sub)"
-                      :key="opt.value"
-                      :label="opt.label"
-                      :value="opt.value"
-                    />
-                  </el-select>
-                  <el-input
-                    v-else
-                    v-model="sub.item_value"
-                    :placeholder="placeholderForSearch(sub)"
-                    clearable
+                <el-select
+                  :model-value="entry.timeItem.item_value"
+                  size="small"
+                  fit-input-width
+                  placement="bottom-start"
+                  class="clock-slot-time-select"
+                  @change="(v: string) => onSelectionChange(entry.timeItem!, v)"
+                >
+                  <el-option
+                    v-for="(sid, sidx) in entry.timeItem.selection_ids"
+                    :key="sid"
+                    :label="entry.timeItem.selection_names[sidx] ?? sid"
+                    :value="sid"
                   />
-                </div>
-                <div v-else-if="sub.item_type === 0" class="cfg-field">
-                  <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
-                  <el-input v-model="sub.item_value" clearable />
-                </div>
+                </el-select>
               </div>
             </div>
           </div>
 
-          <!-- OAuth / mobile app-only login notice -->
-          <el-alert
-            v-else-if="item.item_type === 122"
-            :title="t('astrotoo.config.appOnlyLogin')"
-            type="info"
-            :closable="false"
-            show-icon
-          />
+          <!-- Add slot button for repeatable clock playlist group -->
+          <el-button
+            v-else-if="entry.kind === 'playlist-add'"
+            :icon="Plus"
+            class="slot-add-btn"
+            @click="openClockPickerToAdd(entry)"
+          >
+            {{ t('astrotoo.config.addSlot') }} ({{ entry.currentCount }}/{{ entry.maxSlots }})
+          </el-button>
 
-          <!-- Fallback generic text input -->
-          <div v-else class="cfg-field">
-            <span class="cfg-label">{{ item.item_name || item.item_id }}</span>
-            <el-input v-model="item.item_value" />
-          </div>
+          <!-- Regular config items -->
+          <template v-else>
+            <!-- Section header -->
+            <div v-if="entry.item.item_type === 6" class="cfg-section-title">
+              {{ entry.item.item_name }}
+            </div>
+
+            <!-- Standalone clock selector (ItemType 34) -->
+            <div v-else-if="entry.item.item_type === 34" class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <div class="clock-slot-card">
+                <button
+                  type="button"
+                  class="clock-slot-thumb"
+                  :title="t('astrotoo.config.changeClock')"
+                  @click="openClockPickerFor(entry.item)"
+                >
+                  <img
+                    v-if="clockMetaFor(entry.item).previewUrl"
+                    :src="clockMetaFor(entry.item).previewUrl"
+                    :alt="clockMetaFor(entry.item).name || `#${clockMetaFor(entry.item).clockId}`"
+                    draggable="false"
+                  />
+                  <AstroTooThumb
+                    v-else-if="clockMetaFor(entry.item).localWatchface"
+                    :watchface="clockMetaFor(entry.item).localWatchface!"
+                    :size="56"
+                    class="clock-slot-thumb-canvas"
+                  />
+                  <span v-else class="clock-slot-thumb-fallback app-mono">
+                    {{ clockMetaFor(entry.item).clockId ? `#${clockMetaFor(entry.item).clockId}` : '—' }}
+                  </span>
+                </button>
+                <div class="clock-slot-main">
+                  <div class="clock-slot-top">
+                    <div class="clock-slot-title-wrap">
+                      <span class="clock-slot-name" :title="clockMetaFor(entry.item).name">
+                        {{
+                          clockMetaFor(entry.item).name ||
+                          (clockMetaFor(entry.item).clockId
+                            ? `#${clockMetaFor(entry.item).clockId}`
+                            : t('astrotoo.config.noClockSelected'))
+                        }}
+                      </span>
+                      <span v-if="clockMetaFor(entry.item).clockId" class="clock-slot-id app-mono app-muted">
+                        #{{ clockMetaFor(entry.item).clockId }}
+                      </span>
+                    </div>
+                    <el-button size="small" @click="openClockPickerFor(entry.item)">
+                      {{ clockMetaFor(entry.item).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                    </el-button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Switch -->
+            <div v-else-if="entry.item.item_type === 2" class="cfg-switch-row">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-switch
+                v-model="entry.item.item_value"
+                active-value="1"
+                inactive-value="0"
+              />
+            </div>
+
+            <!-- Text input -->
+            <div v-else-if="entry.item.item_type === 0" class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-input v-model="entry.item.item_value" clearable />
+            </div>
+
+            <!-- Select dropdown -->
+            <div v-else-if="entry.item.item_type === 7" class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-select
+                :model-value="entry.item.item_value"
+                fit-input-width
+                placement="bottom-start"
+                @change="(v: string) => onSelectionChange(entry.item, v)"
+              >
+                <el-option
+                  v-for="(sid, sidx) in entry.item.selection_ids"
+                  :key="sid"
+                  :label="entry.item.selection_names[sidx] ?? sid"
+                  :value="sid"
+                />
+              </el-select>
+            </div>
+
+            <!-- Unix date picker -->
+            <div v-else-if="entry.item.item_type === 41" class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-date-picker
+                :model-value="unixToDate(entry.item.item_value)"
+                type="date"
+                style="width: 100%"
+                @update:model-value="(d: Date | null) => onDateChange(entry.item, d)"
+              />
+            </div>
+
+            <!-- Search / preset field (world clock, crypto, stocks, currency, youtube, etc.) -->
+            <div v-else-if="entry.item.item_type === 8" class="cfg-field">
+              <span class="cfg-label">
+                {{ entry.item.item_name || entry.item.item_id }}
+                <span v-if="entry.item.item_value_name && searchOptionsFor(entry.item).length === 0" class="cfg-hint">
+                  ({{ entry.item.item_value_name }})
+                </span>
+              </span>
+              <el-select
+                v-if="searchOptionsFor(entry.item).length > 0"
+                :model-value="entry.item.item_value"
+                filterable
+                allow-create
+                default-first-option
+                fit-input-width
+                placement="bottom-start"
+                :placeholder="placeholderForSearch(entry.item)"
+                @change="(v: string) => onSearchSelect(entry.item, v)"
+              >
+                <el-option
+                  v-for="opt in searchOptionsFor(entry.item)"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
+              <el-input
+                v-else
+                v-model="entry.item.item_value"
+                :placeholder="placeholderForSearch(entry.item)"
+                clearable
+              />
+            </div>
+
+            <!-- Sub-widget selector + nested config -->
+            <div v-else-if="entry.item.item_type >= 1000" class="cfg-field">
+              <span class="cfg-label">
+                {{ entry.item.item_name === 'EngDispName' || !entry.item.item_name ? t('astrotoo.config.subWidget') : entry.item.item_name }}
+              </span>
+              <el-select
+                :model-value="entry.item.item_value"
+                fit-input-width
+                placement="bottom-start"
+                @change="(v: string) => onSubClockChange(entry.item, v)"
+              >
+                <el-option
+                  v-if="entry.item.item_value && !(subClockOptions[entry.item.item_type] ?? []).some((o) => String(o.clock_id) === entry.item.item_value)"
+                  :label="entry.item.item_value_name || `#${entry.item.item_value}`"
+                  :value="entry.item.item_value"
+                />
+                <el-option
+                  v-for="opt in subClockOptions[entry.item.item_type] ?? []"
+                  :key="opt.clock_id"
+                  :label="opt.name"
+                  :value="String(opt.clock_id)"
+                >
+                  <span class="sub-option">
+                    <img v-if="opt.preview_url" :src="opt.preview_url" :alt="opt.name" class="sub-option-thumb" />
+                    <span class="sub-option-name">{{ opt.name }}</span>
+                  </span>
+                </el-option>
+              </el-select>
+
+              <div
+                v-if="subClockIdOf(entry.item) > 0 && (subConfigLoading[subClockIdOf(entry.item)] || visibleSubItems(subClockIdOf(entry.item)).length > 0)"
+                v-loading="subConfigLoading[subClockIdOf(entry.item)]"
+                class="sub-config-box"
+              >
+                <div class="sub-config-head">{{ t('astrotoo.config.subSettings') }}</div>
+                <div
+                  v-for="(sub, sidx) in visibleSubItems(subClockIdOf(entry.item))"
+                  :key="`${sub.item_type}-${sub.item_id}-${sidx}`"
+                  class="cfg-block"
+                >
+                  <div v-if="sub.item_type === 6" class="cfg-section-title small">
+                    {{ sub.item_name }}
+                  </div>
+                  <div v-else-if="sub.item_type === 34" class="cfg-field">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <div class="clock-slot-card compact">
+                      <button
+                        type="button"
+                        class="clock-slot-thumb compact"
+                        :title="t('astrotoo.config.changeClock')"
+                        @click="openClockPickerFor(sub)"
+                      >
+                        <img
+                          v-if="clockMetaFor(sub).previewUrl"
+                          :src="clockMetaFor(sub).previewUrl"
+                          :alt="clockMetaFor(sub).name || `#${clockMetaFor(sub).clockId}`"
+                          draggable="false"
+                        />
+                        <AstroTooThumb
+                          v-else-if="clockMetaFor(sub).localWatchface"
+                          :watchface="clockMetaFor(sub).localWatchface!"
+                          :size="42"
+                          class="clock-slot-thumb-canvas"
+                        />
+                        <span v-else class="clock-slot-thumb-fallback app-mono">
+                          {{ clockMetaFor(sub).clockId ? `#${clockMetaFor(sub).clockId}` : '—' }}
+                        </span>
+                      </button>
+                      <div class="clock-slot-main">
+                        <div class="clock-slot-top">
+                          <div class="clock-slot-title-wrap">
+                            <span class="clock-slot-name" :title="clockMetaFor(sub).name">
+                              {{
+                                clockMetaFor(sub).name ||
+                                (clockMetaFor(sub).clockId
+                                  ? `#${clockMetaFor(sub).clockId}`
+                                  : t('astrotoo.config.noClockSelected'))
+                              }}
+                            </span>
+                            <span v-if="clockMetaFor(sub).clockId" class="clock-slot-id app-mono app-muted">
+                              #{{ clockMetaFor(sub).clockId }}
+                            </span>
+                          </div>
+                          <el-button size="small" @click="openClockPickerFor(sub)">
+                            {{ clockMetaFor(sub).clockId ? t('astrotoo.config.changeClock') : t('astrotoo.config.chooseClock') }}
+                          </el-button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-else-if="sub.item_type === 2" class="cfg-switch-row">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <el-switch v-model="sub.item_value" active-value="1" inactive-value="0" />
+                  </div>
+                  <div v-else-if="sub.item_type === 7" class="cfg-field">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <el-select
+                      :model-value="sub.item_value"
+                      fit-input-width
+                      placement="bottom-start"
+                      @change="(v: string) => onSelectionChange(sub, v)"
+                    >
+                      <el-option
+                        v-for="(sid, oidx) in sub.selection_ids"
+                        :key="sid"
+                        :label="sub.selection_names[oidx] ?? sid"
+                        :value="sid"
+                      />
+                    </el-select>
+                  </div>
+                  <div v-else-if="sub.item_type === 8" class="cfg-field">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <el-select
+                      v-if="searchOptionsFor(sub).length > 0"
+                      :model-value="sub.item_value"
+                      filterable
+                      allow-create
+                      default-first-option
+                      fit-input-width
+                      placement="bottom-start"
+                      :placeholder="placeholderForSearch(sub)"
+                      @change="(v: string) => onSearchSelect(sub, v)"
+                    >
+                      <el-option
+                        v-for="opt in searchOptionsFor(sub)"
+                        :key="opt.value"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </el-select>
+                    <el-input
+                      v-else
+                      v-model="sub.item_value"
+                      :placeholder="placeholderForSearch(sub)"
+                      clearable
+                    />
+                  </div>
+                  <div v-else-if="sub.item_type === 0" class="cfg-field">
+                    <span class="cfg-label">{{ sub.item_name || sub.item_id }}</span>
+                    <el-input v-model="sub.item_value" clearable />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- OAuth / mobile app-only login notice -->
+            <el-alert
+              v-else-if="entry.item.item_type === 122"
+              :title="t('astrotoo.config.appOnlyLogin')"
+              type="info"
+              :closable="false"
+              show-icon
+            />
+
+            <!-- Fallback generic text input -->
+            <div v-else class="cfg-field">
+              <span class="cfg-label">{{ entry.item.item_name || entry.item.item_id }}</span>
+              <el-input v-model="entry.item.item_value" />
+            </div>
+          </template>
         </div>
       </template>
     </div>
@@ -518,6 +1040,15 @@ watch(
       </div>
     </template>
   </el-drawer>
+
+  <AstroTooClockPickerDialog
+    v-model="pickerOpen"
+    :device="device"
+    :device-ip="deviceIp"
+    :selected-clock-id="pickerSelectedClockId"
+    :exclude-clock-ids="[clockId]"
+    @select="onClockPicked"
+  />
 </template>
 
 <style scoped>
@@ -681,5 +1212,151 @@ watch(
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.clock-slot-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--el-border-color-light);
+  background: var(--el-fill-color-lighter);
+  transition: border-color 0.15s;
+}
+
+.clock-slot-card:hover {
+  border-color: var(--el-border-color);
+}
+
+.clock-slot-card.compact {
+  padding: 8px;
+  gap: 10px;
+  background: var(--el-bg-color);
+}
+
+.clock-slot-thumb {
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--app-screen-bezel);
+  color: rgba(255, 255, 255, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.clock-slot-thumb.compact {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+}
+
+.clock-slot-thumb:hover {
+  transform: scale(1.03);
+  box-shadow: 0 0 0 2px var(--el-color-primary-light-5);
+}
+
+.clock-slot-thumb img,
+.clock-slot-thumb-canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+  border-radius: 0 !important;
+}
+
+.clock-slot-thumb-fallback {
+  font-size: 11px;
+  padding: 0 4px;
+  text-align: center;
+}
+
+.clock-slot-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clock-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.clock-slot-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.clock-slot-index {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.clock-slot-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clock-slot-id {
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.clock-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.slot-remove-btn:hover {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+}
+
+.clock-slot-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.clock-slot-time-label {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.clock-slot-time-select {
+  width: 118px !important;
+  flex-shrink: 0;
+}
+
+.slot-add-btn {
+  width: 100%;
+  border-style: dashed;
 }
 </style>

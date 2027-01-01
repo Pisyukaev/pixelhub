@@ -13,6 +13,10 @@ import {
   astrotooGetFonts,
   astrotooGetScreenSnapshot,
 } from '../../api/astrotoo';
+import {
+  checkClockHasConfig,
+  hasClockConfig,
+} from '../../composables/useAstroTooConfigCache';
 import type { DivoomDevice } from '../../types/device';
 import type {
   AstroTooCapabilities,
@@ -25,8 +29,14 @@ const props = defineProps<{
   deviceIp: string;
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const router = useRouter();
+
+const configLanguage = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
+const activeClockId = computed(() => clockInfo.value?.clock_id ?? 0);
+const activeClockHasConfig = computed(() =>
+  hasClockConfig(props.device.device_id, activeClockId.value, configLanguage.value),
+);
 
 const snapshot = ref<string | null>(null);
 const clockInfo = ref<AstroTooClockInfo | null>(null);
@@ -108,6 +118,13 @@ onMounted(() => {
 
 watch(autoRefresh, syncAutoRefresh);
 watch(
+  [activeClockId, () => props.device.device_id, configLanguage],
+  ([id, deviceId, lang]) => {
+    if (id > 0) void checkClockHasConfig(deviceId, id, lang);
+  },
+  { immediate: true },
+);
+watch(
   () => props.deviceIp,
   () => {
     void loadScreen();
@@ -156,7 +173,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="screen-actions">
               <el-button
-                v-if="clockInfo && clockInfo.clock_id > 0"
+                v-if="activeClockId > 0 && activeClockHasConfig"
                 type="primary"
                 :icon="Setting"
                 @click="configDrawerOpen = true"
@@ -210,11 +227,11 @@ onBeforeUnmount(() => {
     />
 
     <AstroTooClockConfigDrawer
-      v-if="clockInfo && clockInfo.clock_id > 0"
+      v-if="activeClockId > 0 && (activeClockHasConfig || configDrawerOpen)"
       v-model="configDrawerOpen"
       :device="device"
       :device-ip="deviceIp"
-      :clock-id="clockInfo.clock_id"
+      :clock-id="activeClockId"
       :clock-name="activeClockTitle"
       :preview-url="snapshot"
       @applied="handleWatchfaceSelected"

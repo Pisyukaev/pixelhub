@@ -14,6 +14,12 @@ import {
   astrotooGetStoreClocks,
   astrotooSelectClock,
 } from '../../api/astrotoo';
+import {
+  clearClockConfigCache,
+  hasClockConfig,
+  prefetchClockConfigs,
+  seedClockPreviews,
+} from '../../composables/useAstroTooConfigCache';
 import { reportWriteFailure } from '../../composables/useDeviceStatus';
 import {
   createAstroTooId,
@@ -68,10 +74,25 @@ const manualClockId = ref<number | undefined>(undefined);
 
 const configTarget = ref<{ clockId: number; name: string; previewUrl: string } | null>(null);
 const configDrawerOpen = ref(false);
+let checkGen = 0;
 
 function openClockConfig(clockId: number, name: string, previewUrl = '') {
   configTarget.value = { clockId, name, previewUrl };
   configDrawerOpen.value = true;
+}
+
+function clockHasConfig(clockId: number): boolean {
+  return hasClockConfig(props.device.device_id, clockId, storeLanguage.value);
+}
+
+function checkVisibleConfigs(clockIds: number[]) {
+  const gen = ++checkGen;
+  void prefetchClockConfigs(
+    props.device.device_id,
+    clockIds,
+    storeLanguage.value,
+    () => gen === checkGen,
+  );
 }
 
 const storeLanguage = computed(() => (locale.value.toLowerCase().startsWith('zh') ? 'zh-hans' : 'en'));
@@ -146,6 +167,9 @@ async function loadCloudClocks() {
   }
   try {
     cloudClocks.value = await astrotooGetDeviceClocks(props.device.device_id);
+    if (selectedCategory.value === MY_TAB) {
+      checkVisibleConfigs(cloudClocks.value.map((c) => c.clock_id));
+    }
   } catch (err) {
     console.warn('[AstroToo] Failed to load device clocks:', err);
   }
@@ -179,6 +203,8 @@ async function loadStoreCategory(classifyId: number, reset = true) {
     }
     pageStart.value = start + rows.length;
     hasMore.value = rows.length >= PAGE_SIZE;
+    seedClockPreviews(rows);
+    checkVisibleConfigs(rows.map((r) => r.clock_id));
   } catch (err) {
     if (selectedCategory.value === classifyId) {
       storeError.value = String(err);
@@ -229,10 +255,15 @@ function selectCategory(id: number) {
   selectedCategory.value = id;
   searchQuery.value = '';
   storeError.value = '';
-  if (id !== MY_TAB) void loadStoreCategory(id, true);
+  if (id === MY_TAB) {
+    checkVisibleConfigs(cloudClocks.value.map((c) => c.clock_id));
+  } else {
+    void loadStoreCategory(id, true);
+  }
 }
 
 async function refreshAll() {
+  clearClockConfigCache();
   reloadLocal();
   await Promise.allSettled([loadCloudClocks(), loadCatalogue(false)]);
 }
@@ -457,7 +488,7 @@ watch(
               <span v-if="clock.clock_id === activeClockId" class="wf-active-badge">
                 <el-icon><Check /></el-icon>
               </span>
-              <div class="wf-card-actions">
+              <div v-if="clockHasConfig(clock.clock_id)" class="wf-card-actions">
                 <button
                   type="button"
                   class="wf-icon-btn"
@@ -510,6 +541,7 @@ watch(
                 </span>
                 <div class="wf-card-actions">
                   <button
+                    v-if="clockHasConfig(clock.clock_id)"
                     type="button"
                     class="wf-icon-btn"
                     :title="t('astrotoo.control.configure')"

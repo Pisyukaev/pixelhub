@@ -188,6 +188,7 @@ function mockStorePreview(title: string, hue: number, timeText = '12:34'): strin
 const MOCK_STORE_CATEGORIES = [
   { classify_id: 4, name: 'Classic', icon_url: '' },
   { classify_id: 24, name: 'Styled Pixel Art Clock', icon_url: '' },
+  { classify_id: 26, name: 'Loop Playlists', icon_url: '' },
   { classify_id: 110, name: 'Multi-Info Dashboards', icon_url: '' },
   { classify_id: 108, name: 'Retro Tech', icon_url: '' },
 ];
@@ -206,6 +207,9 @@ const MOCK_STORE_CLOCKS: Record<number, { clock_id: number; name: string; hue: n
     { clock_id: 4102, name: 'Neon Cat', hue: 300, time: '21:10' },
     { clock_id: 4103, name: 'Ocean Breeze', hue: 190, time: '15:45' },
     { clock_id: 4104, name: 'Forest Cabin', hue: 120, time: '08:15' },
+  ],
+  26: [
+    { clock_id: 2264, name: 'Loop Playlist 1', hue: 280, time: 'LOOP' },
   ],
   110: [
     { clock_id: 5101, name: 'Desk Stats', hue: 215, time: '11:22' },
@@ -241,6 +245,15 @@ const mockClockConfigs = new Map<number, {
   [1737, [
     { item_type: 8, item_id: 'CurrencySearchV2ID1', item_name: 'Digital currency', item_value: 'BTC', item_value_name: 'Bitcoin (BTC)', invisible: false, selection_ids: [], selection_names: [] },
     { item_type: 8, item_id: 'CurrencySearchV2ID2', item_name: 'Digital currency', item_value: 'ETH', item_value_name: 'Ethereum (ETH)', invisible: false, selection_ids: [], selection_names: [] },
+  ]],
+  [2264, [
+    { item_type: 26, item_id: 'RestoreId', item_name: 'Reset clock settings', item_value: '', item_value_name: '', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 63, item_id: 'FrameDialList-,PlayTimeSec-', item_name: 'Display', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 34, item_id: 'FrameDialList0', item_name: 'Select clock', item_value: '2214', item_value_name: 'Minimalist Time', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 7, item_id: 'PlayTimeSec0', item_name: 'Play time', item_value: '60', item_value_name: '60s', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
+    { item_type: 34, item_id: 'FrameDialList1', item_name: 'Select clock', item_value: '4102', item_value_name: 'Neon Cat', invisible: false, selection_ids: [], selection_names: [] },
+    { item_type: 7, item_id: 'PlayTimeSec1', item_name: 'Play time', item_value: '180', item_value_name: '3m', invisible: false, selection_ids: ['30', '60', '180', '300', '600', '1800'], selection_names: ['30s', '60s', '3m', '5m', '10m', '30m'] },
+    { item_type: 62, item_id: 'FrameDialList,PlayTimeSec', item_name: 'Select clock,Play time', item_value: '34,7', item_value_name: '10', invisible: false, selection_ids: [], selection_names: [] },
   ]],
 ]);
 
@@ -848,7 +861,9 @@ export function installTauriMock() {
         const existing = mockClockConfigs.get(cid) ?? [];
         const updates = (args.items as { item_type: number; item_id: string; item_value: string; item_value_name: string }[]) ?? [];
         const merged = updates.map((u) => {
-          const prev = existing.find((e) => e.item_id === u.item_id && e.item_type === u.item_type);
+          const prev =
+            existing.find((e) => e.item_id === u.item_id && e.item_type === u.item_type) ??
+            existing.find((e) => e.item_type === u.item_type);
           return {
             ...u,
             item_name: prev?.item_name ?? u.item_id,
