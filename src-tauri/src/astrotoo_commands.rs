@@ -10,11 +10,11 @@ use serde_json::{json, Value};
 
 use crate::astrotoo_protocol::{
     astrotoo_url, build_envelope, build_multipart_body, check_astrotoo_response,
-    encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id, parse_capabilities, parse_clock_info,
-    parse_device_clock_list, parse_font_list, parse_share_result, remap_unavailable_fonts,
-    truncate_utf8, AstroTooCapabilities, AstroTooClockInfo, AstroTooClockItem, AstroTooDeviceClock,
-    AstroTooFont, AstroTooShareResult, BOUNDARY_ASSET, BOUNDARY_CREATE, BOUNDARY_PATCH,
-    CLOUD_CHINA_REVIEW_BASE,
+    encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id, parse_brightness, parse_capabilities,
+    parse_clock_info, parse_device_clock_list, parse_font_list, parse_share_result,
+    remap_unavailable_fonts, truncate_utf8, AstroTooCapabilities, AstroTooClockInfo,
+    AstroTooClockItem, AstroTooDeviceClock, AstroTooFont, AstroTooShareResult, BOUNDARY_ASSET,
+    BOUNDARY_CREATE, BOUNDARY_PATCH, CLOUD_CHINA_REVIEW_BASE,
 };
 
 const JSON_TIMEOUT: Duration = Duration::from_secs(10);
@@ -252,9 +252,114 @@ pub(crate) async fn apply_astrotoo_clock_config(
     .map(|_| ())
 }
 
+/// Reads current AstroToo display brightness (0..=100; 0 when the screen is off).
+/// Verified on firmware 530085: both `Sys/GetBrightness` and `Channel/GetClockInfo`
+/// return the live value.
+pub(crate) async fn get_astrotoo_brightness(
+    ip_address: &str,
+    device_id: Option<u64>,
+) -> Result<Option<u8>, String> {
+    let json = post_divoom_api(
+        ip_address,
+        "Sys/GetBrightness",
+        device_id,
+        json!({}),
+        JSON_TIMEOUT,
+    )
+    .await?;
+    Ok(parse_brightness(&json))
+}
+
+/// Sets AstroToo display brightness (0..=100).
+pub(crate) async fn set_astrotoo_brightness(
+    ip_address: &str,
+    device_id: Option<u64>,
+    brightness: u8,
+) -> Result<(), String> {
+    post_divoom_api(
+        ip_address,
+        "Channel/SetBrightness",
+        device_id,
+        json!({ "Brightness": brightness.min(100) }),
+        JSON_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Turns the AstroToo display on (`true`) or off (`false`).
+pub(crate) async fn set_astrotoo_screen_on(
+    ip_address: &str,
+    device_id: Option<u64>,
+    on: bool,
+) -> Result<(), String> {
+    post_divoom_api(
+        ip_address,
+        "Channel/OnOffScreen",
+        device_id,
+        json!({ "OnOff": u8::from(on) }),
+        JSON_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Sets AstroToo clock format (`true` = 24h, `false` = 12h). Verified on
+/// firmware 530085 via live snapshot (`15:59` ↔ `03:59`).
+pub(crate) async fn set_astrotoo_time24_flag(
+    ip_address: &str,
+    device_id: Option<u64>,
+    is_24h: bool,
+) -> Result<(), String> {
+    post_divoom_api(
+        ip_address,
+        "Device/SetTime24Flag",
+        device_id,
+        json!({ "Mode": u8::from(is_24h) }),
+        JSON_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
 // ---------------------------------------------------------------------------
 // Tauri commands
 // ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn astrotoo_get_brightness(
+    ip_address: String,
+    device_id: Option<u64>,
+) -> Result<Option<u8>, String> {
+    get_astrotoo_brightness(&ip_address, device_id).await
+}
+
+#[tauri::command]
+pub async fn astrotoo_set_brightness(
+    ip_address: String,
+    device_id: Option<u64>,
+    brightness: u8,
+) -> Result<(), String> {
+    set_astrotoo_brightness(&ip_address, device_id, brightness).await
+}
+
+#[tauri::command]
+pub async fn astrotoo_set_switch_screen(
+    ip_address: String,
+    device_id: Option<u64>,
+    on: bool,
+) -> Result<(), String> {
+    set_astrotoo_screen_on(&ip_address, device_id, on).await
+}
+
+#[tauri::command]
+pub async fn astrotoo_set_time24_flag(
+    ip_address: String,
+    device_id: Option<u64>,
+    is_24h: bool,
+) -> Result<(), String> {
+    set_astrotoo_time24_flag(&ip_address, device_id, is_24h).await
+}
 
 #[tauri::command]
 pub async fn astrotoo_get_capabilities(
@@ -800,5 +905,70 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn brightness_screen_power_and_time24_commands_work() {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "Brightness": 65
+            })))
+            .mount(&s)
+            .await;
+
+        let b = astrotoo_get_brightness(host(&s), Some(300493649))
+            .await
+            .unwrap();
+        assert_eq!(b, Some(65));
+
+        astrotoo_set_brightness(host(&s), Some(300493649), 150)
+            .await
+            .unwrap();
+        astrotoo_set_switch_screen(host(&s), Some(300493649), true)
+            .await
+            .unwrap();
+        astrotoo_set_switch_screen(host(&s), Some(300493649), false)
+            .await
+            .unwrap();
+        astrotoo_set_time24_flag(host(&s), Some(300493649), true)
+            .await
+            .unwrap();
+        astrotoo_set_time24_flag(host(&s), Some(300493649), false)
+            .await
+            .unwrap();
+
+        let reqs = s.received_requests().await.unwrap();
+        let payloads: Vec<Value> = reqs
+            .iter()
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(payloads[0]["Command"], "Sys/GetBrightness");
+        assert_eq!(payloads[1]["Command"], "Channel/SetBrightness");
+        assert_eq!(payloads[1]["Brightness"], 100, "clamped to 100");
+        assert_eq!(payloads[2]["Command"], "Channel/OnOffScreen");
+        assert_eq!(payloads[2]["OnOff"], 1);
+        assert_eq!(payloads[3]["Command"], "Channel/OnOffScreen");
+        assert_eq!(payloads[3]["OnOff"], 0);
+        assert_eq!(payloads[4]["Command"], "Device/SetTime24Flag");
+        assert_eq!(payloads[4]["Mode"], 1);
+        assert_eq!(payloads[5]["Command"], "Device/SetTime24Flag");
+        assert_eq!(payloads[5]["Mode"], 0);
+
+        let err_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 2,
+                "ReturnMessage": "unsupported"
+            })))
+            .mount(&err_server)
+            .await;
+        assert!(astrotoo_get_brightness(host(&err_server), None).await.is_err());
+        assert!(astrotoo_set_brightness(host(&err_server), None, 50).await.is_err());
+        assert!(astrotoo_set_switch_screen(host(&err_server), None, false).await.is_err());
+        assert!(astrotoo_set_time24_flag(host(&err_server), None, true).await.is_err());
     }
 }

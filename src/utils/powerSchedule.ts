@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { loadKnownDevices } from './knownDevices';
 
 /**
  * Brightness schedule and screens off while the PC is away (#39), per device.
@@ -67,13 +68,24 @@ function toBackend(s: PowerSchedule) {
   };
 }
 
+export interface PowerScheduleDeviceRef {
+  device_type?: string | null;
+  device_id?: number | null;
+}
+
 /** Sends the saved schedule of `ip` to the backend (or clears it there). */
-export async function pushPowerSchedule(ip: string): Promise<void> {
+export async function pushPowerSchedule(
+  ip: string,
+  device?: PowerScheduleDeviceRef | null,
+): Promise<void> {
   const schedule = getPowerSchedule(ip);
+  const known = device ?? loadKnownDevices().find((d) => d.ip_address === ip) ?? null;
   try {
     await invoke('set_power_schedule', {
       ipAddress: ip,
       schedule: isPowerScheduleActive(schedule) ? toBackend(schedule) : null,
+      deviceType: known?.device_type ?? null,
+      deviceId: known?.device_id ?? null,
     });
   } catch (e) {
     console.error('Failed to send power schedule:', e);
@@ -81,11 +93,15 @@ export async function pushPowerSchedule(ip: string): Promise<void> {
 }
 
 /** Saves the schedule and applies it at once. */
-export async function savePowerSchedule(ip: string, schedule: PowerSchedule): Promise<void> {
+export async function savePowerSchedule(
+  ip: string,
+  schedule: PowerSchedule,
+  device?: PowerScheduleDeviceRef | null,
+): Promise<void> {
   if (isPowerScheduleActive(schedule) || localStorage.getItem(KEY_PREFIX + ip)) {
     localStorage.setItem(KEY_PREFIX + ip, JSON.stringify(schedule));
   }
-  await pushPowerSchedule(ip);
+  await pushPowerSchedule(ip, device);
 }
 
 /** Pushes every saved schedule to the backend; called once at app start. */

@@ -103,3 +103,45 @@ export const astrotooShareWatchface = (params: {
     classifyId: params.classifyId ?? null,
     messageInfo: params.messageInfo,
   });
+
+export const astrotooGetBrightness = (
+  ipAddress: string,
+  deviceId?: number | null,
+): Promise<number | null> =>
+  invoke<number | null>('astrotoo_get_brightness', {
+    ipAddress,
+    deviceId: deviceId ?? null,
+  });
+
+export const astrotooSetBrightness = (
+  ipAddress: string,
+  brightness: number,
+  deviceId?: number | null,
+): Promise<void> =>
+  invoke<void>('astrotoo_set_brightness', {
+    ipAddress,
+    deviceId: deviceId ?? null,
+    brightness,
+  });
+
+export const astrotooSetSwitchScreen = (
+  ipAddress: string,
+  on: boolean,
+  deviceId?: number | null,
+): Promise<void> =>
+  invoke<void>('astrotoo_set_switch_screen', {
+    ipAddress,
+    deviceId: deviceId ?? null,
+    on,
+  });
+
+export const astrotooSetTime24Flag = (
+  ipAddress: string,
+  is24h: boolean,
+  deviceId?: number | null,
+): Promise<void> =>
+  invoke<void>('astrotoo_set_time24_flag', {
+    ipAddress,
+    deviceId: deviceId ?? null,
+    is24h,
+  });
