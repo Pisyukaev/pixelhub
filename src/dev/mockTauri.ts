@@ -1003,18 +1003,31 @@ export function installTauriMock() {
         astrotooClockInfo.clock_name = String(args.clockName || 'New Watchface');
         astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
         astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
-        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        const assets = Array.isArray(args.itemAssets)
+          ? new Set((args.itemAssets as { item_index: number }[]).map((a) => a.item_index))
+          : new Set<number>();
+        astrotooClockInfo.items = (structuredClone(args.items) as typeof astrotooClockInfo.items).map((it, idx) => ({
+          ...it,
+          ...(assets.has(idx) ? { image_addr: 'UserDefine' } : {}),
+        }));
         return createdId;
       }
-      case 'astrotoo_patch_watchface':
+      case 'astrotoo_patch_watchface': {
         await delay(250);
         if (args.clockName) {
           astrotooClockInfo.clock_name = String(args.clockName);
           astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
           astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
         }
-        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        const assets = Array.isArray(args.itemAssets)
+          ? new Set((args.itemAssets as { item_index: number }[]).map((a) => a.item_index))
+          : new Set<number>();
+        astrotooClockInfo.items = (structuredClone(args.items) as typeof astrotooClockInfo.items).map((it, idx) => ({
+          ...it,
+          ...(assets.has(idx) ? { image_addr: 'UserDefine' } : {}),
+        }));
         return null;
+      }
       case 'astrotoo_share_watchface':
         await delay(300);
         return {

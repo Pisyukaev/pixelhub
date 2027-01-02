@@ -1,6 +1,14 @@
 import { ASTROTOO_CANVAS_SIZE, ASTROTOO_DISP_PRESETS } from '../constants';
 import type { AstroTooClockItem, SavedAstroTooWatchface } from '../types/astrotoo';
 import type { ScreenImage } from '../types/screen';
+import {
+  getAssetFrameAt,
+  isAstroTooAssetDisp,
+  isAstroTooPointerDisp,
+  isAstroTooRotatingDisp,
+  loadAstroTooAsset,
+  type LoadedAstroTooAsset,
+} from './astrotooAssets';
 import { loadScreenImage } from './screenRender';
 
 function drawCover480(ctx: CanvasRenderingContext2D, img: HTMLImageElement) {
@@ -72,51 +80,121 @@ export function sampleTextForDisp(item: Pick<AstroTooClockItem, 'disp' | 'info'>
   }
 }
 
+function pointerDegree(disp: number, now: Date): number {
+  const s = now.getSeconds() + now.getMilliseconds() / 1000;
+  const m = now.getMinutes() + s / 60;
+  const h = (now.getHours() % 12) + m / 60;
+  if (disp === 131) return h * 30;
+  if (disp === 132) return m * 6;
+  if (disp === 233) return s * 6;
+  return 0;
+}
+
+function drawAssetPlaceholder(ctx: CanvasRenderingContext2D, item: AstroTooClockItem) {
+  const w = Math.max(12, item.w);
+  const h = Math.max(12, item.h);
+  ctx.save();
+  ctx.fillStyle = 'rgba(124, 124, 240, 0.14)';
+  ctx.fillRect(item.x, item.y, w, h);
+  ctx.strokeStyle = 'rgba(124, 124, 240, 0.72)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(item.x + 1, item.y + 1, Math.max(2, w - 2), Math.max(2, h - 2));
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#d4d8ff';
+  ctx.font = `600 ${Math.max(11, Math.min(20, Math.floor(Math.min(w, h) * 0.2)))}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`IMG #${item.disp}`, item.x + w / 2, item.y + h / 2);
+  const addr = item.image_addr?.trim();
+  if (addr && h >= 44) {
+    const base = addr.split(/[\\/]/).pop() || addr;
+    ctx.fillStyle = 'rgba(212, 216, 255, 0.78)';
+    ctx.font = '11px monospace';
+    ctx.fillText(base.slice(0, 20), item.x + w / 2, item.y + h - 12);
+  }
+  ctx.restore();
+}
+
 export function drawAstroTooItems(
   ctx: CanvasRenderingContext2D,
   items: AstroTooClockItem[],
   now = new Date(),
   selectedIndex: number | null = null,
+  assetsByIndex?: Map<number, LoadedAstroTooAsset>,
+  elapsedMs = 0,
 ) {
   const ordered = items
     .map((item, idx) => ({ item, idx }))
     .sort((a, b) => a.item.hier - b.item.hier || a.idx - b.idx);
 
   for (const { item, idx } of ordered) {
-    const label = sampleTextForDisp(item, now);
+    const asset = assetsByIndex?.get(idx);
     const alpha = Math.max(0, Math.min(1, item.transp / 100));
-    ctx.save();
-    ctx.globalAlpha = alpha;
 
-    const fontSize = Math.max(10, Math.min(260, item.size || 64));
-    ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = item.color_1 || '#ffffff';
-    ctx.textBaseline = 'middle';
-
-    let drawX = item.x + item.w / 2;
-    if (item.alig === 4) {
-      ctx.textAlign = 'left';
-      drawX = item.x + 2;
-    } else if (item.alig === 5) {
-      ctx.textAlign = 'right';
-      drawX = item.x + item.w - 2;
+    if (asset) {
+      const frame = getAssetFrameAt(asset.frames, elapsedMs);
+      if (frame) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const cx = item.x + item.w / 2;
+        const cy = item.y + item.h / 2;
+        let angleDeg = item.angle || 0;
+        if (isAstroTooPointerDisp(item.disp)) {
+          angleDeg = pointerDegree(item.disp, now);
+        } else if (isAstroTooRotatingDisp(item.disp)) {
+          angleDeg = (elapsedMs / 1000) * 36;
+        }
+        ctx.imageSmoothingQuality = 'high';
+        if (angleDeg) {
+          ctx.translate(cx, cy);
+          ctx.rotate((angleDeg * Math.PI) / 180);
+          ctx.drawImage(frame, -item.w / 2, -item.h / 2, item.w, item.h);
+        } else {
+          ctx.drawImage(frame, item.x, item.y, item.w, item.h);
+        }
+        ctx.restore();
+      }
+    } else if (isAstroTooAssetDisp(item.disp)) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      drawAssetPlaceholder(ctx, item);
+      ctx.restore();
     } else {
-      ctx.textAlign = 'center';
-      drawX = item.x + item.w / 2;
-    }
-    const drawY = item.y + item.h / 2;
+      const label = sampleTextForDisp(item, now);
+      ctx.save();
+      ctx.globalAlpha = alpha;
 
-    if (item.angle) {
-      ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
-      ctx.rotate((item.angle * Math.PI) / 180);
-      ctx.translate(-(item.x + item.w / 2), -(item.y + item.h / 2));
-    }
+      const fontSize = Math.max(10, Math.min(260, item.size || 64));
+      ctx.font = `600 ${fontSize}px "Segoe UI", system-ui, -apple-system, sans-serif`;
+      ctx.fillStyle = item.color_1 || '#ffffff';
+      ctx.textBaseline = 'middle';
 
-    ctx.beginPath();
-    ctx.rect(item.x, item.y, item.w, item.h);
-    ctx.clip();
-    ctx.fillText(label, drawX, drawY);
-    ctx.restore();
+      let drawX = item.x + item.w / 2;
+      if (item.alig === 4) {
+        ctx.textAlign = 'left';
+        drawX = item.x + 2;
+      } else if (item.alig === 5) {
+        ctx.textAlign = 'right';
+        drawX = item.x + item.w - 2;
+      } else {
+        ctx.textAlign = 'center';
+        drawX = item.x + item.w / 2;
+      }
+      const drawY = item.y + item.h / 2;
+
+      if (item.angle) {
+        ctx.translate(item.x + item.w / 2, item.y + item.h / 2);
+        ctx.rotate((item.angle * Math.PI) / 180);
+        ctx.translate(-(item.x + item.w / 2), -(item.y + item.h / 2));
+      }
+
+      ctx.beginPath();
+      ctx.rect(item.x, item.y, item.w, item.h);
+      ctx.clip();
+      ctx.fillText(label, drawX, drawY);
+      ctx.restore();
+    }
 
     if (selectedIndex === idx) {
       ctx.save();
@@ -173,7 +251,19 @@ export async function renderAstroTooAppPreview(wf: SavedAstroTooWatchface): Prom
     }
   }
 
-  drawAstroTooItems(ctx, wf.items, new Date(), null);
+  const assetsByIndex = new Map<number, LoadedAstroTooAsset>();
+  await Promise.all(
+    wf.items.map(async (item, idx) => {
+      if (!item.localAsset) return;
+      try {
+        assetsByIndex.set(idx, await loadAstroTooAsset(item.localAsset));
+      } catch {
+        // Ignore broken element asset when rendering preview.
+      }
+    }),
+  );
+
+  drawAstroTooItems(ctx, wf.items, new Date(), null, assetsByIndex, 0);
   const webp = canvas.toDataURL('image/webp', 0.9);
   if (webp.startsWith('data:image/webp;base64,')) return webp;
   return canvas.toDataURL('image/jpeg', 0.9);
