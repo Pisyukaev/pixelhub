@@ -64,10 +64,63 @@ const lanOnlyIps = new Set(['192.168.1.99']);
 // remembered devices are still shown and answer on the LAN.
 let cloudDown = false;
 const offlineIps = new Set<string>();
+
+interface MockAssistantSession {
+  session_id: string;
+  agent: string;
+  state: string;
+  tool: string | null;
+  project: string | null;
+  model: string | null;
+  context_pct: number | null;
+  cost_usd: number | null;
+  limit_pct: number | null;
+  label: string | null;
+  updated_at_ms: number;
+  age_secs: number;
+}
+
+const mockAssistantSessions = new Map<string, MockAssistantSession>();
+const mockAssistantIntegrations = [
+  { agent: 'claude', detected: true, installed: false, statusline_installed: false, config_path: '~/.claude/settings.json', note: null },
+  { agent: 'antigravity', detected: true, installed: false, statusline_installed: false, config_path: '~/.gemini/config/hooks.json', note: null },
+  { agent: 'gemini', detected: true, installed: false, statusline_installed: false, config_path: '~/.gemini/settings.json', note: null },
+  { agent: 'cursor', detected: true, installed: false, statusline_installed: false, config_path: '~/.cursor/hooks.json', note: null },
+  { agent: 'codex', detected: false, installed: false, statusline_installed: false, config_path: '~/.codex/config.toml', note: null },
+  { agent: 'opencode', detected: false, installed: false, statusline_installed: false, config_path: '~/.config/opencode/plugins/pixelhub-status.js', note: null },
+];
+
+function upsertMockAssistant(agent: string, state: string, opts: Record<string, unknown> = {}) {
+  const id = String(opts.session_id ?? `mock-${agent}`);
+  if (state === 'end') {
+    mockAssistantSessions.delete(id);
+    return;
+  }
+  const prev = mockAssistantSessions.get(id);
+  mockAssistantSessions.set(id, {
+    session_id: id,
+    agent,
+    state,
+    tool: typeof opts.tool === 'string' ? opts.tool : state === 'working' ? 'Edit' : null,
+    project: typeof opts.project === 'string' ? opts.project : prev?.project ?? 'pixelhub',
+    model: typeof opts.model === 'string' ? opts.model : prev?.model ?? (agent === 'claude' ? 'Opus' : null),
+    context_pct: typeof opts.context_pct === 'number' ? opts.context_pct : prev?.context_pct ?? 42,
+    cost_usd: typeof opts.cost_usd === 'number' ? opts.cost_usd : prev?.cost_usd ?? (agent === 'claude' ? 0.45 : null),
+    limit_pct: typeof opts.limit_pct === 'number' ? opts.limit_pct : prev?.limit_pct ?? (agent === 'claude' ? 18 : null),
+    label: typeof opts.label === 'string' ? opts.label : null,
+    updated_at_ms: Date.now(),
+    age_secs: 0,
+  });
+}
+
 Object.assign(window as unknown as Record<string, unknown>, {
   __mockCloudDown: (on: boolean) => { cloudDown = on; },
   // `__mockDeviceOff('192.168.1.57', true)`: the device doesn't answer on the LAN.
   __mockDeviceOff: (ip: string, off: boolean) => { if (off) offlineIps.add(ip); else offlineIps.delete(ip); },
+  // `__mockAssistant('claude', 'waiting', { project: 'pixelhub', context_pct: 58 })`
+  __mockAssistant: (agent: string, state: string, opts?: Record<string, unknown>) =>
+    upsertMockAssistant(agent, state, opts ?? {}),
+  __mockAssistantClear: () => { mockAssistantSessions.clear(); },
 });
 
 const answers = (ip: string) =>
@@ -1327,6 +1380,49 @@ export function installTauriMock() {
           Math.floor(Math.random() * 16).toString(16),
         ).join('');
         return mockMcpServerStatus();
+      case 'get_assistant_status':
+        return {
+          listening: true,
+          port: 47633,
+          error: null,
+          sessions: [...mockAssistantSessions.values()],
+        };
+      case 'get_assistant_integrations':
+        return mockAssistantIntegrations.map((i) => ({ ...i }));
+      case 'install_assistant_hooks': {
+        const agent = String(args.agent ?? '');
+        const item = mockAssistantIntegrations.find((i) => i.agent === agent);
+        if (!item) throw `Unsupported assistant: ${agent}`;
+        item.installed = true;
+        if (agent === 'claude' && args.includeStatusline) item.statusline_installed = true;
+        return { ...item };
+      }
+      case 'uninstall_assistant_hooks': {
+        const agent = String(args.agent ?? '');
+        const item = mockAssistantIntegrations.find((i) => i.agent === agent);
+        if (!item) throw `Unsupported assistant: ${agent}`;
+        item.installed = false;
+        item.statusline_installed = false;
+        return { ...item };
+      }
+      case 'sync_assistant_slots':
+        return null;
+      case 'simulate_assistant_event': {
+        const p = (args.payload ?? {}) as Record<string, unknown>;
+        upsertMockAssistant(
+          String(p.agent ?? 'claude'),
+          String(p.state ?? 'working'),
+          p,
+        );
+        return null;
+      }
+      case 'clear_assistant_sessions':
+        mockAssistantSessions.clear();
+        return null;
+      case 'encode_agent_gif': {
+        const frames = Array.isArray(args.frames) ? (args.frames as string[]) : [];
+        return frames[0] ?? '';
+      }
       case 'plugin:app|version':
         return '1.2.0-dev';
       case 'plugin:autostart|is_enabled':

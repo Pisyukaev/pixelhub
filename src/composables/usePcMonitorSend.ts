@@ -230,6 +230,21 @@ export function pausePcMonitor(deviceIp: string, reason = 'games'): void {
   if (!wasPaused) void stopPcMonitorLoop(deviceIp);
 }
 
+/** Same as `pausePcMonitor`, but waits for the loop to stop and settle. */
+export async function pausePcMonitorAndWait(deviceIp: string, reason = 'games'): Promise<void> {
+  let reasons = pausedReasons.get(deviceIp);
+  if (!reasons) {
+    reasons = new Set();
+    pausedReasons.set(deviceIp, reasons);
+  }
+  const wasPaused = reasons.size > 0;
+  reasons.add(reason);
+  if (!wasPaused) {
+    await stopPcMonitorLoop(deviceIp);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
 export function isPcMonitorPaused(deviceIp: string): boolean {
   return (pausedReasons.get(deviceIp)?.size ?? 0) > 0;
 }
@@ -237,11 +252,10 @@ export function isPcMonitorPaused(deviceIp: string): boolean {
 /** Removes `reason`; puts PC Monitor back once no pause reasons remain for the device. */
 export async function resumePcMonitor(deviceIp: string, reason = 'games'): Promise<void> {
   const reasons = pausedReasons.get(deviceIp);
-  if (reasons) {
-    reasons.delete(reason);
-    if (reasons.size === 0) pausedReasons.delete(deviceIp);
-    else return;
-  }
+  if (!reasons || !reasons.has(reason)) return;
+  reasons.delete(reason);
+  if (reasons.size === 0) pausedReasons.delete(deviceIp);
+  else return;
   const settings = loadPcMonitorSettings(deviceIp);
   if (!settings?.enabled) return;
   if (await activateWithRetry(deviceIp, settings.lcdIndex)) {

@@ -169,6 +169,38 @@ export const MEDIA_VALUES: { key: string; sample: string }[] = [
 ];
 
 /**
+ * AI coding assistant values (src-tauri/src/assistant.rs).
+ * Includes global (`agent_*`), per-slot (`agent_s0_*`..`agent_s4_*`), and
+ * issue #76 compatibility aliases (`claude_*`).
+ */
+const ASSISTANT_SLOT_SAMPLES: [string, string][] = [
+  ['status', 'WORKING'],
+  ['name', 'CLAUDE'],
+  ['tool', 'Edit'],
+  ['project', 'pixelhub'],
+  ['model', 'Opus'],
+  ['ctx', '42%'],
+  ['cost', '$0.45'],
+  ['limit', 'L18%'],
+  ['meta', '42% $0.45'],
+];
+
+export const ASSISTANT_VALUES: { key: string; sample: string }[] = [
+  ...ASSISTANT_SLOT_SAMPLES.map(([field, sample]) => ({ key: `agent_${field}`, sample })),
+  { key: 'agent_count', sample: '2' },
+  ...[0, 1, 2, 3, 4].flatMap((slot) =>
+    ASSISTANT_SLOT_SAMPLES.map(([field, sample]) => ({
+      key: `agent_s${slot}_${field}`,
+      sample,
+    })),
+  ),
+  { key: 'claude_status', sample: 'WORKING' },
+  { key: 'claude_ctx', sample: '42%' },
+  { key: 'claude_cost', sample: '$0.45' },
+  { key: 'claude_limit', sample: 'L18%' },
+];
+
+/**
  * Device fonts for live values, checked on a Times Gate. The device draws live
  * values itself, so only its own fonts can be used, and an id it lacks hangs
  * the whole screen on "loading...": don't add ids without trying them.

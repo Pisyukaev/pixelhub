@@ -288,12 +288,13 @@ pub const METRIC_PLACEHOLDER_KEYS: [&str; 20] = [
     "net_up",
 ];
 
-/// True if `key` is a known live placeholder (metrics, clock, game, or media).
+/// True if `key` is a known live placeholder (metrics, clock, game, media, or assistant).
 pub fn is_known_placeholder(key: &str) -> bool {
     METRIC_PLACEHOLDER_KEYS.contains(&key)
         || CLOCK_KEYS.contains(&key)
         || crate::gsi::is_game_placeholder(key)
         || crate::media_session::is_media_placeholder(key)
+        || crate::assistant::is_assistant_placeholder(key)
 }
 
 /// True if `template` contains at least one known `{placeholder}`.
@@ -480,12 +481,13 @@ async fn cached_metrics() -> Option<SystemMetrics> {
     Some(metrics)
 }
 
-/// True if the template has a placeholder other than the game, media, and clock ones.
+/// True if the template has a placeholder other than the game, media, assistant, and clock ones.
 fn uses_metrics(template: &str) -> bool {
     template.split('{').skip(1).any(|part| {
         let key = part.split('}').next().unwrap_or(part);
         !crate::gsi::is_game_placeholder(key)
             && !crate::media_session::is_media_placeholder(key)
+            && !crate::assistant::is_assistant_placeholder(key)
             && !CLOCK_KEYS.contains(&key)
     })
 }
@@ -595,6 +597,9 @@ fn placeholder_value(key: &str, metrics: Option<&SystemMetrics>) -> Option<Optio
     }
     if crate::media_session::is_media_placeholder(key) {
         return crate::media_session::placeholder_value(key);
+    }
+    if crate::assistant::is_assistant_placeholder(key) {
+        return crate::assistant::placeholder_value(key);
     }
     if CLOCK_KEYS.contains(&key) {
         let now = chrono::Local::now().naive_local();

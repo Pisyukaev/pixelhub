@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 
 import type { ScreenConfigs } from '../types/screen';
+import { collectAssistantStoredImages } from './assistantMascots';
 
 /**
  * Backup of the app's settings (#41). Nearly everything lives in localStorage,
@@ -17,7 +18,7 @@ export const BACKUP_FORMAT = 'pixelhub-backup';
 /** Bump when the format changes in a way an older app can't read. */
 export const BACKUP_VERSION = 1;
 
-const APP_KEYS = ['known_devices', 'device_ips', 'divoom-monitor-theme', 'app_locale'];
+const APP_KEYS = ['known_devices', 'device_ips', 'divoom-monitor-theme', 'app_locale', 'assistant_mascots'];
 /** Per-device keys: the prefix plus the device's IP (or route id for screens). */
 const DEVICE_PREFIXES = {
   screens: 'screen_configs_',
@@ -26,6 +27,7 @@ const DEVICE_PREFIXES = {
   games: 'dota2_',
   cs2Games: 'cs2_',
   media: 'media_',
+  assistants: 'assistants_',
   lcdIndependence: 'lcd_independence_',
   ambientLight: 'ambient_light_',
   powerSchedule: 'power_schedule_',
@@ -34,7 +36,7 @@ const DEVICE_PREFIXES = {
   token: 'local_token_',
 } as const;
 /** A running match's restore state and what the cloud showed: stale in a backup. */
-const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'game_restore_', 'game_dials_', 'media_restore_', 'media_dials_', 'dial_state_', 'astrotoo_settings_'];
+const SKIPPED_PREFIXES = ['dota2_restore_', 'dota2_dials_', 'game_restore_', 'game_dials_', 'media_restore_', 'media_dials_', 'assistants_restore_', 'assistants_astrotoo_clock_', 'dial_state_', 'astrotoo_settings_'];
 
 export type DeviceItem = Exclude<keyof typeof DEVICE_PREFIXES, 'lcdIndependence' | 'cs2Games'>;
 
@@ -125,6 +127,10 @@ function storedImages(storage: Record<string, string>): string[] {
         }
       } catch {
         // Ignore broken AstroToo watchface JSON.
+      }
+    } else if (key === 'assistant_mascots') {
+      for (const name of collectAssistantStoredImages(value)) {
+        names.add(name);
       }
     }
   }
