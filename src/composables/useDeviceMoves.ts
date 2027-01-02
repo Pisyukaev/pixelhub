@@ -2,7 +2,7 @@ import { scanDevices } from '../api/common';
 import type { DivoomDevice } from '../types/device';
 import type { ScreenConfigs } from '../types/screen';
 import { followDeviceIps, type IpMove } from '../utils/deviceIps';
-import { isKnownDevice, rememberScannedDevices } from '../utils/knownDevices';
+import { isKnownDevice, loadKnownDevices, rememberScannedDevices } from '../utils/knownDevices';
 import { pushLocalToken } from '../utils/localToken';
 import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
@@ -56,8 +56,9 @@ export async function sendSavedScreens(ip: string): Promise<void> {
       if (configs[i]) filtered[i] = configs[i];
     }
     if (Object.keys(filtered).length === 0) return;
+    const deviceType = loadKnownDevices().find((d) => d.ip_address === ip)?.device_type;
     console.log(`Sending saved screens to ${ip}`);
-    await sendConfigsToDevice(ip, filtered);
+    await sendConfigsToDevice(ip, filtered, deviceType);
   } catch (error) {
     console.error(`Error sending configs to ${ip}:`, error);
   }

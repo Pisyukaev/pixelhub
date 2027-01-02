@@ -262,13 +262,64 @@ fn encode_background_gif(background: &str, overlay: Option<&str>) -> Result<Vec<
     encode_gif(img)
 }
 
+pub const KNOWN_DEVICE_FONTS: [u32; 6] = [4, 2, 32, 52, 20, 18];
+
+/// All system metric placeholder keys supported in `placeholder_value`.
+pub const METRIC_PLACEHOLDER_KEYS: [&str; 20] = [
+    "cpu",
+    "cpu_temp",
+    "gpu",
+    "gpu_temp",
+    "ram",
+    "ram_used",
+    "ram_total",
+    "disk",
+    "cpu_power",
+    "cpu_clock",
+    "gpu_power",
+    "gpu_clock",
+    "vram",
+    "vram_used",
+    "fan_cpu",
+    "fan_gpu",
+    "fan_case",
+    "fan_pump",
+    "net_down",
+    "net_up",
+];
+
+/// True if `key` is a known live placeholder (metrics, clock, game, or media).
+pub fn is_known_placeholder(key: &str) -> bool {
+    METRIC_PLACEHOLDER_KEYS.contains(&key)
+        || CLOCK_KEYS.contains(&key)
+        || crate::gsi::is_game_placeholder(key)
+        || crate::media_session::is_media_placeholder(key)
+}
+
+/// True if `template` contains at least one known `{placeholder}`.
+pub fn has_live_placeholder(template: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        if is_known_placeholder(&after[..end]) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// This PC's address on the interface that routes to the device. Connecting
 /// a UDP socket sends nothing; it only picks the route.
 fn local_ip_towards(device_ip: &str) -> Result<IpAddr, String> {
+    let host = device_ip.split(':').next().unwrap_or(device_ip);
     let socket = UdpSocket::bind(("0.0.0.0", 0))
         .map_err(|e| format!("Failed to find this PC's address: {}", e))?;
     socket
-        .connect((device_ip, 80))
+        .connect((host, 80))
         .map_err(|e| format!("Failed to find this PC's address: {}", e))?;
     socket
         .local_addr()
@@ -706,6 +757,23 @@ mod tests {
         assert!(uses_metrics("{time} {net_down}"));
         assert_eq!(render_template("{dota_nope}", None), "{dota_nope}");
         assert_eq!(render_template("{cs2_nope}", None), "{cs2_nope}");
+    }
+
+    #[test]
+    fn detects_known_placeholders() {
+        assert!(is_known_placeholder("cpu"));
+        assert!(is_known_placeholder("gpu_temp"));
+        assert!(is_known_placeholder("time"));
+        assert!(is_known_placeholder("dota_kills"));
+        assert!(is_known_placeholder("cs2_hp"));
+        assert!(is_known_placeholder("media_title"));
+        assert!(!is_known_placeholder("unknown_key"));
+        assert!(has_live_placeholder("CPU: {cpu}%"));
+        assert!(has_live_placeholder("{{cpu}}"));
+        assert!(has_live_placeholder("{time}"));
+        assert!(!has_live_placeholder("Hello world"));
+        assert!(!has_live_placeholder("{not_a_key}"));
+        assert!(!has_live_placeholder("unclosed {cpu"));
     }
 
     #[test]

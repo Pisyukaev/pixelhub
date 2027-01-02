@@ -370,6 +370,27 @@ pub fn send_http_gif(screen_index: u32, pic_id: u32, width: u32, jpeg_base64: &s
     send_http_gif_frame(screen_index, pic_id, width, 1, 0, 1000, jpeg_base64)
 }
 
+/// One frame of `Draw/SendHttpGif` for single-screen Pixoo/Ditoo devices
+/// (no `LcdArray`, raw RGB888 bytes base64-encoded in `PicData`).
+pub fn send_pixoo_http_gif_frame(
+    pic_id: u32,
+    width: u32,
+    pic_num: u32,
+    pic_offset: u32,
+    pic_speed_ms: u32,
+    rgb_base64: &str,
+) -> Value {
+    json!({
+        "Command": "Draw/SendHttpGif",
+        "PicNum": pic_num,
+        "PicWidth": width,
+        "PicOffset": pic_offset,
+        "PicID": pic_id,
+        "PicSpeed": pic_speed_ms,
+        "PicData": rgb_base64
+    })
+}
+
 // Static screen text is drawn into the image on the PC (frontend canvas) and
 // sent with Draw/SendHttpGif. Live values (CPU load, temperatures, ...) use
 // Draw/SendHttpItemList below, so the device redraws only the text.
@@ -636,6 +657,19 @@ mod tests {
         assert_eq!(s.temperature_mode, Some(1));
         assert_eq!(s.mirror_flag, Some(1));
         assert_eq!(s.light_switch, Some(1));
+    }
+
+    #[test]
+    fn send_pixoo_http_gif_frame_omits_lcd_array() {
+        let payload = send_pixoo_http_gif_frame(42, 64, 2, 1, 100, "AAAA");
+        assert_eq!(payload["Command"], "Draw/SendHttpGif");
+        assert!(payload.get("LcdArray").is_none());
+        assert_eq!(payload["PicWidth"], 64);
+        assert_eq!(payload["PicNum"], 2);
+        assert_eq!(payload["PicOffset"], 1);
+        assert_eq!(payload["PicID"], 42);
+        assert_eq!(payload["PicSpeed"], 100);
+        assert_eq!(payload["PicData"], "AAAA");
     }
 
     #[test]

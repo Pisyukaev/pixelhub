@@ -76,7 +76,7 @@ const answers = (ip: string) =>
 const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
   'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'set_timer', 'set_stopwatch',
-  'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
+  'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'upload_pixoo_image_data', 'upload_pixoo_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock', 'select_clock', 'get_active_clock_id',
   'astrotoo_get_capabilities', 'astrotoo_get_clock_info', 'astrotoo_get_screen_snapshot',
   'astrotoo_get_fonts', 'astrotoo_create_watchface',
@@ -338,6 +338,23 @@ const mockLocalApi = {
   token: 'mock0123456789abcdef0123456789ab',
   default_device_ip: null as string | null,
 };
+
+const mockMcpServer = {
+  enabled: false,
+  port: 47636,
+  token: 'mcp0123456789abcdef0123456789abc',
+};
+
+function mockMcpServerStatus() {
+  return {
+    enabled: mockMcpServer.enabled,
+    running: mockMcpServer.enabled,
+    port: mockMcpServer.port,
+    token: mockMcpServer.token,
+    endpoint_url: `http://127.0.0.1:${mockMcpServer.port}/mcp`,
+    error: null as string | null,
+  };
+}
 
 function mockLocalApiStatus() {
   const bindHost = mockLocalApi.allow_lan ? '0.0.0.0' : '127.0.0.1';
@@ -1281,6 +1298,35 @@ export function installTauriMock() {
       case 'sync_local_api_context':
       case 'respond_local_api_request':
         return null;
+      case 'upload_pixoo_image_data':
+        setScreen(args.ipAddress as string, 0, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return null;
+      case 'upload_pixoo_animated_image':
+        setScreen(args.ipAddress as string, 0, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return { total_frames: 1, sent_frames: 1, truncated: false };
+      case 'store_screen_image_bytes':
+        return '0123456789abcdef.png';
+      case 'get_mcp_server_status':
+        return mockMcpServerStatus();
+      case 'update_mcp_server_settings': {
+        const next = (args.settings ?? {}) as {
+          enabled: boolean;
+          port: number;
+        };
+        if (next.port < 1024) throw 'Port must be between 1024 and 65535';
+        mockMcpServer.enabled = Boolean(next.enabled);
+        mockMcpServer.port = Number(next.port);
+        return mockMcpServerStatus();
+      }
+      case 'regenerate_mcp_server_token':
+        mockMcpServer.token = Array.from({ length: 32 }, () =>
+          Math.floor(Math.random() * 16).toString(16),
+        ).join('');
+        return mockMcpServerStatus();
       case 'plugin:app|version':
         return '1.2.0-dev';
       case 'plugin:autostart|is_enabled':

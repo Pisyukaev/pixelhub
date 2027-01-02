@@ -1,8 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import { readCurrentScreenConfigs } from '../composables/useScreenProfiles';
-import { FONT_OPTIONS } from '../constants';
+import { ASTROTOO_CANVAS_SIZE, DEVICE_FONTS, FONT_OPTIONS } from '../constants';
+import type { AstroTooClockItem } from '../types/astrotoo';
 import type { LocalApiScreenTextPayload } from '../types/localApi';
+import type {
+  McpRenderScreenPayload,
+  McpRenderScreenResult,
+  McpShape,
+  McpStaticTextItem,
+} from '../types/mcpServer';
+import { sampleTextForDisp } from './astrotooRender';
 import { countGifFrames, loadScreenImageAsset, SCREEN_SIZE } from './screenRender';
 
 const PADDING = 6;
@@ -273,4 +281,407 @@ export async function renderAndSendApiText(payload: LocalApiScreenTextPayload): 
     screenIndex: payload.screen_index,
     data: canvas.toDataURL('image/png'),
   });
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  if (radius <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.arcTo(x + w, y, x + w, y + radius, radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+  ctx.lineTo(x + radius, y + h);
+  ctx.arcTo(x, y + h, x, y + h - radius, radius);
+  ctx.lineTo(x, y + radius);
+  ctx.arcTo(x, y, x + radius, y, radius);
+  ctx.closePath();
+}
+
+function drawShapes(
+  ctx: CanvasRenderingContext2D,
+  shapes: McpShape[],
+  canvasSize: number,
+): void {
+  for (const shape of shapes) {
+    ctx.save();
+    if (typeof shape.opacity === 'number' && Number.isFinite(shape.opacity)) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, shape.opacity));
+    }
+    switch (shape.type) {
+      case 'rect': {
+        drawRoundedRectPath(ctx, shape.x, shape.y, shape.width, shape.height, shape.radius ?? 0);
+        if (shape.fill) {
+          ctx.fillStyle = shape.fill;
+          ctx.fill();
+        }
+        if (shape.stroke) {
+          ctx.strokeStyle = shape.stroke;
+          ctx.lineWidth = Math.max(1, shape.stroke_width ?? 1);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'line': {
+        ctx.beginPath();
+        ctx.moveTo(shape.x1, shape.y1);
+        ctx.lineTo(shape.x2, shape.y2);
+        ctx.strokeStyle = shape.color;
+        ctx.lineWidth = Math.max(1, shape.width ?? 1);
+        ctx.stroke();
+        break;
+      }
+      case 'circle': {
+        ctx.beginPath();
+        ctx.arc(shape.cx, shape.cy, Math.max(0, shape.radius), 0, Math.PI * 2);
+        if (shape.fill) {
+          ctx.fillStyle = shape.fill;
+          ctx.fill();
+        }
+        if (shape.stroke) {
+          ctx.strokeStyle = shape.stroke;
+          ctx.lineWidth = Math.max(1, shape.stroke_width ?? 1);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'progress_bar': {
+        const max = shape.max && shape.max > 0 ? shape.max : 100;
+        const ratio = Math.max(0, Math.min(1, shape.value / max));
+        const r = shape.radius ?? Math.min(shape.height / 2, 4);
+        if (shape.track) {
+          drawRoundedRectPath(ctx, shape.x, shape.y, shape.width, shape.height, r);
+          ctx.fillStyle = shape.track;
+          ctx.fill();
+        }
+        const fillW = shape.width * ratio;
+        if (fillW > 0.5) {
+          drawRoundedRectPath(ctx, shape.x, shape.y, fillW, shape.height, r);
+          ctx.fillStyle = shape.fill;
+          ctx.fill();
+        }
+        break;
+      }
+      case 'gradient': {
+        const x = shape.x ?? 0;
+        const y = shape.y ?? 0;
+        const w = shape.width ?? canvasSize;
+        const h = shape.height ?? canvasSize;
+        const dir = shape.direction ?? 'vertical';
+        const grad =
+          dir === 'horizontal'
+            ? ctx.createLinearGradient(x, y, x + w, y)
+            : dir === 'diagonal'
+              ? ctx.createLinearGradient(x, y, x + w, y + h)
+              : ctx.createLinearGradient(x, y, x, y + h);
+        grad.addColorStop(0, shape.from);
+        grad.addColorStop(1, shape.to);
+        drawRoundedRectPath(ctx, x, y, w, h, shape.radius ?? 0);
+        ctx.fillStyle = grad;
+        ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function drawCoverSized(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  canvasSize: number,
+): void {
+  const scale = Math.max(canvasSize / img.naturalWidth, canvasSize / img.naturalHeight);
+  const w = img.naturalWidth * scale;
+  const h = img.naturalHeight * scale;
+  ctx.imageSmoothingQuality = canvasSize >= 128 ? 'high' : 'medium';
+  ctx.drawImage(img, (canvasSize - w) / 2, (canvasSize - h) / 2, w, h);
+}
+
+function drawStaticItemSized(
+  ctx: CanvasRenderingContext2D,
+  item: McpStaticTextItem,
+  index: number,
+  canvasSize: number,
+  useAutoLayout: boolean,
+  scrim: boolean | number | undefined,
+  hasImageBg: boolean,
+): void {
+  const pad = Math.max(2, Math.round(canvasSize * 0.045));
+  if (useAutoLayout) {
+    const scrimAlpha =
+      !hasImageBg || scrim === false
+        ? 0
+        : typeof scrim === 'number'
+          ? Math.max(0, Math.min(1, scrim))
+          : DEFAULT_SCRIM_ALPHA;
+    if (scrimAlpha > 0) {
+      ctx.fillStyle = `rgba(0, 0, 0, ${scrimAlpha})`;
+      ctx.fillRect(0, 0, canvasSize, canvasSize);
+    }
+
+    const family = resolveFontFamily(item.font ?? undefined);
+    const weight = item.bold ? 'bold ' : '';
+    const align = item.align ?? 'center';
+    const valign = item.valign ?? 'middle';
+    const maxWidth = Math.max(8, canvasSize - pad * 2);
+    const maxHeight = Math.max(8, canvasSize - pad * 2);
+    let fontSize = Math.max(6, Math.round(canvasSize * 0.22));
+    let lines: string[] = [];
+
+    if (typeof item.font_size === 'number' && Number.isFinite(item.font_size)) {
+      fontSize = Math.max(4, Math.min(280, Math.round(item.font_size)));
+      ctx.font = `${weight}${fontSize}px ${family}`;
+      lines = wrapTextLines(ctx, item.text, maxWidth);
+    } else {
+      const minSize = canvasSize <= 32 ? 6 : 10;
+      const step = canvasSize <= 32 ? 1 : 2;
+      for (let size = fontSize; size >= minSize; size -= step) {
+        ctx.font = `${weight}${size}px ${family}`;
+        const wrapped = wrapTextLines(ctx, item.text, maxWidth);
+        const totalH = wrapped.length * size * LINE_HEIGHT_RATIO;
+        const maxLineW = Math.max(0, ...wrapped.map((l) => ctx.measureText(l).width));
+        fontSize = size;
+        lines = wrapped;
+        if (totalH <= maxHeight && maxLineW <= maxWidth) break;
+      }
+    }
+
+    const lineHeight = fontSize * LINE_HEIGHT_RATIO;
+    const blockHeight = lines.length * lineHeight;
+    const drawX =
+      align === 'left' ? pad : align === 'right' ? canvasSize - pad : canvasSize / 2;
+    const startY =
+      valign === 'top'
+        ? pad
+        : valign === 'bottom'
+          ? canvasSize - pad - blockHeight
+          : (canvasSize - blockHeight) / 2;
+
+    ctx.save();
+    ctx.font = `${weight}${fontSize}px ${family}`;
+    ctx.fillStyle = item.color?.trim() || '#FFFFFF';
+    ctx.textAlign = align;
+    ctx.textBaseline = 'top';
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], drawX, Math.round(startY + i * lineHeight));
+    }
+    ctx.restore();
+    return;
+  }
+
+  const family = resolveFontFamily(item.font ?? undefined);
+  const weight = item.bold ? 'bold ' : '';
+  const defaultSize = Math.max(7, Math.round(canvasSize * 0.125));
+  const fontSize =
+    typeof item.font_size === 'number' && Number.isFinite(item.font_size)
+      ? Math.max(4, Math.min(280, Math.round(item.font_size)))
+      : defaultSize;
+  const align = item.align ?? 'left';
+  const drawX =
+    item.x !== undefined && item.x !== null
+      ? item.x
+      : align === 'center'
+        ? canvasSize / 2
+        : align === 'right'
+          ? canvasSize - pad
+          : pad;
+  const drawY =
+    item.y !== undefined && item.y !== null
+      ? item.y
+      : pad + index * Math.ceil(fontSize * LINE_HEIGHT_RATIO);
+
+  ctx.save();
+  ctx.font = `${weight}${fontSize}px ${family}`;
+  ctx.fillStyle = item.color?.trim() || '#FFFFFF';
+  ctx.textAlign = align;
+  ctx.textBaseline = 'top';
+  ctx.fillText(item.text, drawX, drawY);
+  ctx.restore();
+}
+
+function drawPreviewOverlays(
+  ctx: CanvasRenderingContext2D,
+  payload: McpRenderScreenPayload,
+): void {
+  const values = payload.live_rendered_values ?? {};
+  for (const lt of payload.live_texts) {
+    const def = DEVICE_FONTS.find((f) => f.value === lt.font);
+    const size = def?.previewSize ?? 10;
+    const text = lt.template.replace(/\{([a-z0-9_]+)\}/g, (m, k: string) => values[k] ?? m);
+    ctx.save();
+    ctx.font = `bold ${size}px Verdana, sans-serif`;
+    ctx.fillStyle = lt.color || '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(text, lt.x, lt.y);
+    ctx.restore();
+  }
+
+  const items: AstroTooClockItem[] = payload.astrotoo_items ?? [];
+  if (items.length > 0 && payload.canvas_size === ASTROTOO_CANVAS_SIZE) {
+    for (const item of items) {
+      const sample = sampleTextForDisp(item);
+      const size = Math.max(12, item.size || 36);
+      const align: CanvasTextAlign =
+        item.alig === 4 ? 'left' : item.alig === 5 ? 'right' : 'center';
+      const tx =
+        align === 'left' ? item.x : align === 'right' ? item.x + item.w : item.x + item.w / 2;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, (item.transp ?? 100) / 100));
+      ctx.font = `700 ${size}px "Segoe UI", Arial, sans-serif`;
+      ctx.fillStyle = item.color_1 || '#FFFFFF';
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sample, tx, item.y + item.h / 2);
+      ctx.restore();
+    }
+  }
+}
+
+function makeDownscaledPreview(source: HTMLCanvasElement, maxSide = 240): string {
+  if (source.width <= maxSide && source.height <= maxSide) {
+    return source.toDataURL('image/png');
+  }
+  const scale = Math.min(maxSide / source.width, maxSide / source.height);
+  const w = Math.max(1, Math.round(source.width * scale));
+  const h = Math.max(1, Math.round(source.height * scale));
+  const preview = document.createElement('canvas');
+  preview.width = w;
+  preview.height = h;
+  const pctx = preview.getContext('2d');
+  if (!pctx) return source.toDataURL('image/png');
+  pctx.imageSmoothingQuality = 'high';
+  pctx.drawImage(source, 0, 0, w, h);
+  return preview.toDataURL('image/png');
+}
+
+/**
+ * Renders an MCP screen composition (background, vector shapes, static texts,
+ * and preview-only live/AstroToo overlays) at any device canvas size.
+ * Returns raw PNG/GIF/overlay data URLs plus a downscaled preview for the AI agent.
+ */
+export async function renderMcpScreen(
+  payload: McpRenderScreenPayload,
+): Promise<McpRenderScreenResult> {
+  const size = Math.max(16, Math.min(ASTROTOO_CANVAS_SIZE, Math.round(payload.canvas_size || 128)));
+  const bg = await resolveBackground({
+    device_ip: payload.device_ip,
+    screen_index: payload.screen_index,
+    text: '',
+    background: payload.background,
+  });
+
+  const hasStatic = payload.static_texts.length > 0;
+  const hasShapes = payload.shapes.length > 0;
+  const useAutoLayout =
+    payload.static_texts.length === 1 &&
+    payload.live_texts.length === 0 &&
+    !hasShapes &&
+    (payload.static_texts[0].x === undefined || payload.static_texts[0].x === null) &&
+    (payload.static_texts[0].y === undefined || payload.static_texts[0].y === null);
+
+  const drawLayer = (ctx: CanvasRenderingContext2D, hasImageBg: boolean) => {
+    if (!useAutoLayout && hasImageBg && (hasStatic || hasShapes)) {
+      const scrimAlpha =
+        payload.scrim === false
+          ? 0
+          : typeof payload.scrim === 'number'
+            ? Math.max(0, Math.min(1, payload.scrim))
+            : DEFAULT_SCRIM_ALPHA;
+      if (scrimAlpha > 0) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${scrimAlpha})`;
+        ctx.fillRect(0, 0, size, size);
+      }
+    }
+    if (hasShapes) drawShapes(ctx, payload.shapes, size);
+    for (let i = 0; i < payload.static_texts.length; i++) {
+      drawStaticItemSized(ctx, payload.static_texts[i], i, size, useAutoLayout, payload.scrim, hasImageBg);
+    }
+  };
+
+  if (bg.kind === 'animated' && bg.gifDataUrl) {
+    let overlayUrl: string | null = null;
+    if (hasStatic || hasShapes) {
+      const ov = document.createElement('canvas');
+      ov.width = size;
+      ov.height = size;
+      const octx = ov.getContext('2d');
+      if (!octx) throw new Error('Canvas 2D is not available');
+      drawLayer(octx, true);
+      overlayUrl = ov.toDataURL('image/png');
+    }
+    let previewUrl: string | null = null;
+    if (payload.include_preview !== false) {
+      const img = await decodeImage(bg.gifDataUrl);
+      const pv = document.createElement('canvas');
+      pv.width = size;
+      pv.height = size;
+      const pctx = pv.getContext('2d');
+      if (pctx) {
+        pctx.fillStyle = '#000000';
+        pctx.fillRect(0, 0, size, size);
+        drawCoverSized(pctx, img, size);
+        drawLayer(pctx, true);
+        drawPreviewOverlays(pctx, payload);
+        previewUrl = makeDownscaledPreview(pv);
+      }
+    }
+    return {
+      animated_gif_data_url: bg.gifDataUrl,
+      overlay_png_data_url: overlayUrl,
+      preview_png_data_url: previewUrl,
+    };
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D is not available');
+
+  if (bg.kind === 'image' && bg.img) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, size, size);
+    drawCoverSized(ctx, bg.img, size);
+    drawLayer(ctx, true);
+  } else {
+    ctx.fillStyle = bg.color || '#000000';
+    ctx.fillRect(0, 0, size, size);
+    drawLayer(ctx, false);
+  }
+  const pngDataUrl = canvas.toDataURL('image/png');
+
+  let previewUrl: string | null = null;
+  if (payload.include_preview !== false) {
+    if (payload.live_texts.length > 0 || (payload.astrotoo_items?.length ?? 0) > 0) {
+      const pv = document.createElement('canvas');
+      pv.width = size;
+      pv.height = size;
+      const pctx = pv.getContext('2d');
+      if (pctx) {
+        pctx.drawImage(canvas, 0, 0);
+        drawPreviewOverlays(pctx, payload);
+        previewUrl = makeDownscaledPreview(pv);
+      }
+    } else {
+      previewUrl = makeDownscaledPreview(canvas);
+    }
+  }
+
+  return {
+    png_data_url: pngDataUrl,
+    preview_png_data_url: previewUrl,
+  };
 }

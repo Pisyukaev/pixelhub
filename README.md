@@ -83,6 +83,26 @@ See what each screen shows right now: dials picked in the Divoom app (with previ
 - **Ambient light** (Times Gate): turn the light on or off, set its brightness, pick one of 12 effects and a color.
 - Online status of each device in the sidebar and on the home page. If the device doesn't accept a change, PixelHub tells you instead of failing silently.
 
+### MCP Server (AI Assistants)
+Let Claude Desktop, Claude Code, Cursor, LM Studio, or other MCP clients control your Divoom devices and read PC metrics locally — with no extra API keys or cloud LLMs. The server uses Streamable HTTP on `127.0.0.1:47636/mcp`, is **off by default**, and requires a random per-install access token (`Authorization: Bearer <token>`, `X-Api-Key: <token>`, or `?token=<token>`).
+
+**Setup**
+1. Open **Settings → MCP Server (AI Assistants)** and turn it on.
+2. Copy the universal connection prompt from Settings and paste it into your AI agent:
+
+```text
+Connect the local PixelHub MCP server (Streamable HTTP):
+- Name: pixelhub
+- URL: http://127.0.0.1:47636/mcp
+- Auth header: Authorization: Bearer <TOKEN> (also accepts X-Api-Key: <TOKEN> or ?token=<TOKEN>)
+- If the client supports only stdio MCP, use the bridge:
+  npx -y mcp-remote http://127.0.0.1:47636/mcp --header "Authorization: Bearer <TOKEN>"
+
+After connecting, verify it works by calling list_devices.
+```
+
+Tools include `list_devices`, `get_device_screens`, `get_system_metrics`, `set_brightness`, `set_screen_power`, `set_ambient_light`, `send_screen_text`, `send_screen_image`, `select_dial`, and `set_pc_monitor`. They work across all Divoom devices through one unified pipeline (Times Gate 5×128×128, AstroToo 480×480 with native `astrotoo_items`, Pixoo 64/32/16/Max/Mini, Ditoo*, etc.), support vector `shapes`, local/inline backgrounds, return PNG preview images so the agent can refine layouts, and support `save: true` to persist screens across restarts. Live placeholders (Times Gate) and PC Monitor only update while PixelHub is running.
+
 ### App
 - Finds your devices automatically through the Divoom cloud, or add one by its IP address. Devices are remembered, so they are listed and get their screens even when the Divoom cloud is down.
 - Follows a device to a new IP address (DHCP) and sends its settings and screens there.

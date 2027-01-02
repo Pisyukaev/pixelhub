@@ -586,7 +586,7 @@ async fn select_times_gate_clock(
     Ok(())
 }
 
-async fn select_clock_with_cloud(
+pub(crate) async fn select_clock_with_cloud(
     cloud_base_url: &str,
     ip_address: &str,
     device_id: Option<u64>,

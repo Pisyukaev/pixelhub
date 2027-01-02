@@ -1,17 +1,46 @@
 import { watch } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 import { respondLocalApiRequest, syncLocalApiContext } from '../api/localApi';
+import { TEXT_IDS } from '../constants';
 import type {
   ApiDeviceInfo,
   LocalApiApplyProfilePayload,
   LocalApiRequestEvent,
   LocalApiScreenTextPayload,
 } from '../types/localApi';
+import type {
+  McpAmbientLightEvent,
+  McpPcMonitorPayload,
+  McpRenderScreenPayload,
+  McpSaveAstroTooPayload,
+  McpSaveScreenPayload,
+} from '../types/mcpServer';
+import type { ScreenImage } from '../types/screen';
+import {
+  createAstroTooId,
+  loadAstroTooWatchfaces,
+  normalizeAstroTooItem,
+  saveAstroTooWatchfaces,
+} from '../utils/astrotooStorage';
 import { loadKnownDevices } from '../utils/knownDevices';
-import { renderAndSendApiText } from '../utils/localApiTextRender';
+import { renderAndSendApiText, renderMcpScreen } from '../utils/localApiTextRender';
+import { pruneStoredImages } from '../utils/screenImages';
 import { useDevices } from './useDevices';
-import { applyProfile, getAllProfileSummaries, profilesRevision } from './useScreenProfiles';
+import {
+  loadPcMonitorSettings,
+  savePcMonitorSettings,
+  setPcMonitorEnabled,
+} from './usePcMonitorSend';
+import {
+  applyProfile,
+  getAllProfileSummaries,
+  profilesRevision,
+  readCurrentScreenConfigs,
+  screensRevision,
+  syncActiveProfileScreens,
+} from './useScreenProfiles';
 
 let bridgeInitialized = false;
 
@@ -72,6 +101,94 @@ export async function initLocalApiBridge(): Promise<void> {
               'Failed to apply profile to device',
             );
           }
+        } else if (action === 'mcp_render_screen') {
+          const mcpPayload = payload as McpRenderScreenPayload;
+          const result = await renderMcpScreen(mcpPayload);
+          await respondLocalApiRequest(request_id, true, result);
+        } else if (action === 'mcp_save_screen_config') {
+          const savePayload = payload as McpSaveScreenPayload;
+          const ip = savePayload.device_ip;
+          const idx = savePayload.screen_index;
+          let image: ScreenImage | undefined;
+          if (savePayload.image_stored) {
+            image = { type: 'stored', source: savePayload.image_stored, name: 'mcp.png' };
+          } else if (savePayload.image_data) {
+            const stored = await invoke<string>('store_screen_image_bytes', {
+              data: savePayload.image_data,
+            });
+            image = { type: 'stored', source: stored, name: 'mcp.png' };
+          }
+          const configs = readCurrentScreenConfigs(ip);
+          configs[idx] = {
+            screenIndex: idx,
+            image,
+            texts: savePayload.texts ?? [],
+            textIds: TEXT_IDS,
+          };
+          localStorage.setItem(`screen_configs_${encodeURIComponent(ip)}`, JSON.stringify(configs));
+          syncActiveProfileScreens(ip, configs);
+          screensRevision.value++;
+          void pruneStoredImages();
+          await respondLocalApiRequest(request_id, true, { ok: true });
+        } else if (action === 'mcp_save_astrotoo_watchface') {
+          const savePayload = payload as McpSaveAstroTooPayload;
+          const ip = savePayload.device_ip;
+          const name = savePayload.name?.trim() || 'PixelHub MCP';
+          let backgroundImage: ScreenImage | undefined;
+          if (savePayload.background_stored) {
+            backgroundImage = { type: 'stored', source: savePayload.background_stored, name: 'mcp.png' };
+          } else if (savePayload.background_data) {
+            const stored = await invoke<string>('store_screen_image_bytes', {
+              data: savePayload.background_data,
+            });
+            backgroundImage = { type: 'stored', source: stored, name: 'mcp.png' };
+          }
+          const list = loadAstroTooWatchfaces(ip);
+          const existing = list.find(
+            (wf) =>
+              (savePayload.clock_id && wf.clockId === savePayload.clock_id) || wf.name === name,
+          );
+          const items = (savePayload.items ?? []).map((item, i) => normalizeAstroTooItem(item, i));
+          if (existing) {
+            existing.name = name;
+            if (savePayload.clock_id) existing.clockId = savePayload.clock_id;
+            existing.backgroundColor = savePayload.background_color || existing.backgroundColor;
+            if (backgroundImage) existing.backgroundImage = backgroundImage;
+            existing.items = items;
+            existing.updatedAt = Date.now();
+          } else {
+            list.unshift({
+              id: createAstroTooId(),
+              name,
+              clockId: savePayload.clock_id ?? 0,
+              backgroundColor: savePayload.background_color || '#0f1219',
+              ...(backgroundImage ? { backgroundImage } : {}),
+              items,
+              updatedAt: Date.now(),
+            });
+          }
+          saveAstroTooWatchfaces(ip, list);
+          void pruneStoredImages();
+          await respondLocalApiRequest(request_id, true, { ok: true });
+        } else if (action === 'mcp_pc_monitor') {
+          const pcPayload = payload as McpPcMonitorPayload;
+          if (pcPayload.disk !== undefined && pcPayload.disk !== null) {
+            const existing = loadPcMonitorSettings(pcPayload.device_ip);
+            savePcMonitorSettings(pcPayload.device_ip, {
+              lcdIndex:
+                typeof pcPayload.screen_index === 'number'
+                  ? pcPayload.screen_index
+                  : (existing?.lcdIndex ?? 0),
+              enabled: pcPayload.enabled,
+              ...(pcPayload.disk.trim() ? { disk: pcPayload.disk.trim() } : {}),
+            });
+          }
+          await setPcMonitorEnabled(
+            pcPayload.device_ip,
+            pcPayload.enabled,
+            pcPayload.screen_index,
+          );
+          await respondLocalApiRequest(request_id, true, { ok: true });
         } else {
           await respondLocalApiRequest(
             request_id,
@@ -87,5 +204,15 @@ export async function initLocalApiBridge(): Promise<void> {
     });
   } catch (err) {
     console.warn('[LocalApi] Could not attach local-api-request listener:', err);
+  }
+
+  try {
+    await listen<McpAmbientLightEvent>('mcp-ambient-light-updated', (event) => {
+      const { ip_address, light } = event.payload ?? {};
+      if (!ip_address || !light) return;
+      localStorage.setItem(`ambient_light_${ip_address}`, JSON.stringify(light));
+    });
+  } catch (err) {
+    console.warn('[LocalApi] Could not attach mcp-ambient-light-updated listener:', err);
   }
 }
