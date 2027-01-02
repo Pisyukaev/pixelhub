@@ -10,6 +10,7 @@ import { Refresh, Brush, ChatDotRound, Promotion, Bottom, Download } from '@elem
 
 import SettingRow from '../components/ui/SettingRow.vue';
 import LocalApiCard from '../components/settings/LocalApiCard.vue';
+import McpServerCard from '../components/settings/McpServerCard.vue';
 import SettingsBackupCard from '../components/settings/SettingsBackupCard.vue';
 import { useTheme } from '../composables/useTheme';
 import { saveLocale, type Locale } from '../i18n';
@@ -210,6 +211,8 @@ async function handleCloseToTrayChange(value: boolean) {
     </section>
 
     <LocalApiCard />
+
+    <McpServerCard />
 
     <SettingsBackupCard />
 

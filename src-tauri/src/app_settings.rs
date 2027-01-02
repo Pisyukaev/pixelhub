@@ -6,6 +6,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_LOCAL_API_PORT: u16 = 47635;
+pub const DEFAULT_MCP_PORT: u16 = 47636;
 
 pub static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static SETTINGS_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -18,6 +19,10 @@ fn default_close_to_tray() -> bool {
 
 fn default_local_api_port() -> u16 {
     DEFAULT_LOCAL_API_PORT
+}
+
+fn default_mcp_port() -> u16 {
+    DEFAULT_MCP_PORT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,11 +52,33 @@ impl Default for LocalApiSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServerSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_mcp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub token: String,
+}
+
+impl Default for McpServerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_MCP_PORT,
+            token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct PersistedSettings {
     #[serde(default = "default_close_to_tray")]
     close_to_tray: bool,
     #[serde(default)]
     local_api: LocalApiSettings,
+    #[serde(default)]
+    mcp_server: McpServerSettings,
 }
 
 impl Default for PersistedSettings {
@@ -59,6 +86,7 @@ impl Default for PersistedSettings {
         Self {
             close_to_tray: true,
             local_api: LocalApiSettings::default(),
+            mcp_server: McpServerSettings::default(),
         }
     }
 }
@@ -107,6 +135,19 @@ pub fn save_local_api_settings(settings: LocalApiSettings) {
     persist(&snapshot);
 }
 
+pub fn get_mcp_server_settings() -> McpServerSettings {
+    lock_settings().mcp_server.clone()
+}
+
+pub fn save_mcp_server_settings(settings: McpServerSettings) {
+    let snapshot = {
+        let mut guard = lock_settings();
+        guard.mcp_server = settings;
+        guard.clone()
+    };
+    persist(&snapshot);
+}
+
 #[tauri::command]
 pub fn set_close_to_tray(enabled: bool) {
     CLOSE_TO_TRAY.store(enabled, Ordering::Relaxed);
@@ -137,6 +178,10 @@ mod tests {
         assert_eq!(parsed.local_api.port, DEFAULT_LOCAL_API_PORT);
         assert_eq!(parsed.local_api.token, "");
         assert_eq!(parsed.local_api.default_device_ip, None);
+        assert_eq!(parsed.mcp_server, McpServerSettings::default());
+        assert!(!parsed.mcp_server.enabled);
+        assert_eq!(parsed.mcp_server.port, DEFAULT_MCP_PORT);
+        assert_eq!(parsed.mcp_server.token, "");
     }
 
     #[test]
@@ -149,6 +194,11 @@ mod tests {
                 allow_lan: true,
                 token: "0123456789abcdef0123456789abcdef".into(),
                 default_device_ip: Some("192.168.1.42".into()),
+            },
+            mcp_server: McpServerSettings {
+                enabled: true,
+                port: 48001,
+                token: "fedcba9876543210fedcba9876543210".into(),
             },
         };
         let json = serde_json::to_string_pretty(&original).unwrap();

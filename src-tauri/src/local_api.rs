@@ -124,6 +124,24 @@ fn lock_rpc() -> std::sync::MutexGuard<'static, HashMap<u64, oneshot::Sender<Res
     PENDING_RPC.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(crate) fn current_devices() -> Vec<ApiDeviceInfo> {
+    read_context().devices
+}
+
+pub(crate) fn app_handle() -> Option<&'static AppHandle> {
+    APP_HANDLE.get()
+}
+
+pub(crate) async fn call_webview_rpc_pub(action: String, payload: Value) -> Result<Value, String> {
+    call_webview_rpc(action, payload).await
+}
+
+pub(crate) fn emit_event<S: Serialize + Clone>(event: &str, payload: S) {
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit(event, payload);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Token & networking helpers
 // ---------------------------------------------------------------------------
@@ -358,12 +376,12 @@ async fn serve_loop<R: RpcExecutor>(
     }
 }
 
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: HashMap<String, String>,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+pub(crate) struct HttpRequest {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: HashMap<String, String>,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Vec<u8>,
 }
 
 struct HttpResponse {
@@ -423,7 +441,7 @@ impl HttpResponse {
 }
 
 #[derive(Debug)]
-enum ReadRequestError {
+pub(crate) enum ReadRequestError {
     BadRequest(&'static str),
     PayloadTooLarge,
     Timeout,
@@ -455,7 +473,7 @@ async fn handle_connection<R: RpcExecutor>(
     Ok(())
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, ReadRequestError> {
+pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, ReadRequestError> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
 

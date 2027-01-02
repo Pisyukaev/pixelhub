@@ -149,6 +149,27 @@ pub async fn store_screen_image(app: AppHandle, path: String) -> Result<String, 
         .map_err(|e| e.to_string())?
 }
 
+/// Stores raw image bytes using the app's data folder and returns the stored name.
+pub fn store_bytes_with_app(app: &AppHandle, bytes: &[u8]) -> Result<String, String> {
+    let dir = images_dir(app)?;
+    store_bytes(&dir, bytes)
+}
+
+/// Stores base64 (optionally `data:<mime>;base64,...`) image bytes in the app data folder.
+#[tauri::command]
+pub async fn store_screen_image_bytes(app: AppHandle, data: String) -> Result<String, String> {
+    let dir = images_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let b64 = data.split_once(";base64,").map_or(data.as_str(), |(_, rest)| rest);
+        let bytes = general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("Invalid image data: {}", e))?;
+        store_bytes(&dir, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A stored picture as a `data:` URL.
 #[tauri::command]
 pub async fn read_stored_image(app: AppHandle, name: String) -> Result<String, String> {

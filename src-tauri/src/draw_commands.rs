@@ -432,6 +432,171 @@ pub async fn upload_animated_image(
     upload_decoded_animation(&ip_address, screen_index, seq, anim).await
 }
 
+fn encode_preview_jpeg(rgba: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+    let mut buffer = Vec::new();
+    JpegEncoder::new(&mut buffer)
+        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ColorType::Rgb8)
+        .map_err(|e| format!("Failed to encode preview JPEG: {}", e))?;
+    Ok(buffer)
+}
+
+fn rgba_to_rgb888_base64(rgba: &image::RgbaImage) -> String {
+    let rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+    general_purpose::STANDARD.encode(rgb.as_raw())
+}
+
+/// Sends raw image bytes (static or animated GIF) to single-screen Pixoo/Ditoo
+/// devices using `Draw/SendHttpGif` without `LcdArray` and raw RGB888 `PicData`.
+pub(crate) async fn send_pixoo_image_bytes(
+    ip_address: &str,
+    canvas_size: u32,
+    bytes: Vec<u8>,
+    fit: ImageFit,
+    overlay: Option<&str>,
+) -> Result<Option<AnimatedUploadResult>, String> {
+    let size = canvas_size.clamp(16, 128);
+    let seq = bump_upload_seq(ip_address, 0);
+    crate::live_screen::forget(ip_address, 0);
+
+    let overlay_owned = overlay.map(String::from);
+    if gif_frames::is_gif(&bytes) {
+        let anim = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let text_overlay = gif_frames::decode_overlay(overlay_owned.as_deref(), size)?;
+            gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), size)
+        })
+        .await
+        .map_err(|e| format!("Failed to process animated GIF: {}", e))??;
+
+        let is_animated = anim.frames.len() > 1;
+        let total_frames = anim.total_frames;
+        let truncated = anim.truncated;
+        let speed_ms = anim.average_delay_ms();
+        let (rgb_frames, preview_gif, first_jpeg) =
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                let rgb_frames: Vec<String> = anim
+                    .frames
+                    .iter()
+                    .map(|f| rgba_to_rgb888_base64(&f.rgba))
+                    .collect();
+                let preview_gif = if anim.frames.len() > 1 {
+                    gif_frames::encode_animated_gif(&anim.frames).ok()
+                } else {
+                    None
+                };
+                let first_jpeg = anim
+                    .frames
+                    .first()
+                    .map(|f| encode_preview_jpeg(&f.rgba))
+                    .transpose()?;
+                Ok((rgb_frames, preview_gif, first_jpeg))
+            })
+            .await
+            .map_err(|e| format!("Failed to encode Pixoo frames: {}", e))??;
+
+        let pic_num = rgb_frames.len() as u32;
+        let pic_id = get_next_pic_id();
+        for (offset, rgb_b64) in rgb_frames.iter().enumerate() {
+            if !is_current_upload(ip_address, 0, seq) {
+                return Ok(Some(AnimatedUploadResult {
+                    total_frames,
+                    sent_frames: offset,
+                    truncated,
+                }));
+            }
+            let payload = proto::send_pixoo_http_gif_frame(
+                pic_id,
+                size,
+                pic_num,
+                offset as u32,
+                speed_ms,
+                rgb_b64,
+            );
+            send_command_with_timeout(ip_address, &payload, IMAGE_UPLOAD_TIMEOUT)
+                .await
+                .map_err(|e| format!("Failed to send frame {}/{}: {}", offset + 1, pic_num, e))?;
+        }
+
+        if is_current_upload(ip_address, 0, seq) {
+            if let Some(gif) = preview_gif {
+                crate::screen_state::set_gif(ip_address, 0, gif);
+            } else if let Some(jpeg) = first_jpeg {
+                crate::screen_state::set_image(ip_address, 0, jpeg);
+            }
+        }
+
+        return Ok(if is_animated {
+            Some(AnimatedUploadResult {
+                total_frames,
+                sent_frames: pic_num as usize,
+                truncated,
+            })
+        } else {
+            None
+        });
+    }
+
+    let (rgb_b64, preview_jpeg) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Failed to decode image: {}", e))?;
+        let mut canvas = fit_image_to_canvas(&img, size, fit);
+        if let Some(ov) = gif_frames::decode_overlay(overlay_owned.as_deref(), size)? {
+            image::imageops::overlay(&mut canvas, &ov, 0, 0);
+        }
+        let rgb_b64 = rgba_to_rgb888_base64(&canvas);
+        let preview_jpeg = encode_preview_jpeg(&canvas)?;
+        Ok((rgb_b64, preview_jpeg))
+    })
+    .await
+    .map_err(|e| format!("Failed to process Pixoo image: {}", e))??;
+
+    let payload = proto::send_pixoo_http_gif_frame(get_next_pic_id(), size, 1, 0, 1000, &rgb_b64);
+    send_command_with_timeout(ip_address, &payload, IMAGE_UPLOAD_TIMEOUT)
+        .await
+        .map_err(|e| format!("Failed to send Pixoo image command: {}", e))?;
+    if is_current_upload(ip_address, 0, seq) {
+        crate::screen_state::set_image(ip_address, 0, preview_jpeg);
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn upload_pixoo_image_data(
+    ip_address: String,
+    canvas_size: u32,
+    data: String,
+) -> Result<(), String> {
+    let bytes = gif_frames::decode_base64_bytes(&data)?;
+    send_pixoo_image_bytes(&ip_address, canvas_size, bytes, ImageFit::Stretch, None).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn upload_pixoo_animated_image(
+    ip_address: String,
+    canvas_size: u32,
+    data: String,
+    overlay: Option<String>,
+) -> Result<AnimatedUploadResult, String> {
+    let bytes = gif_frames::decode_base64_bytes(&data)?;
+    match send_pixoo_image_bytes(
+        &ip_address,
+        canvas_size,
+        bytes,
+        ImageFit::Stretch,
+        overlay.as_deref(),
+    )
+    .await?
+    {
+        Some(res) => Ok(res),
+        None => Ok(AnimatedUploadResult {
+            total_frames: 1,
+            sent_frames: 1,
+            truncated: false,
+        }),
+    }
+}
+
 /// Downloads an image for the frontend canvas as a `data:` URL. Drawing a
 /// cross-origin image directly would taint the canvas and block export.
 #[tauri::command]
@@ -1087,5 +1252,28 @@ mod tests {
             .await
             .unwrap();
         println!("animated_gif_on_device ok: {:?}", res);
+    }
+
+    #[tokio::test]
+    async fn send_pixoo_image_bytes_sends_rgb888_without_lcd_array() {
+        let server = ok_device().await;
+        let png = png_bytes(100, 50, [10, 20, 240]);
+        let res = send_pixoo_image_bytes(&host(&server), 64, png, ImageFit::Cover, None)
+            .await
+            .unwrap();
+        assert!(res.is_none());
+
+        let bodies = sent_bodies(&server).await;
+        assert_eq!(bodies.len(), 1);
+        let body = &bodies[0];
+        assert_eq!(body["Command"], "Draw/SendHttpGif");
+        assert!(body.get("LcdArray").is_none());
+        assert_eq!(body["PicWidth"], 64);
+        assert_eq!(body["PicNum"], 1);
+        assert_eq!(body["PicOffset"], 0);
+        let rgb = general_purpose::STANDARD
+            .decode(body["PicData"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(rgb.len(), 64 * 64 * 3);
     }
 }
