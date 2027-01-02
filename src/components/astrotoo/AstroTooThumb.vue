@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue';
 import { ASTROTOO_CANVAS_SIZE } from '../../constants';
 import type { SavedAstroTooWatchface } from '../../types/astrotoo';
+import { loadAstroTooAsset, type LoadedAstroTooAsset } from '../../utils/astrotooAssets';
 import { drawAstroTooItems } from '../../utils/astrotooRender';
 import { loadScreenImage } from '../../utils/screenRender';
 
@@ -54,7 +55,19 @@ async function paint() {
     ctx.drawImage(loadedBg, (s - w) / 2, (s - h) / 2, w, h);
   }
 
-  drawAstroTooItems(ctx, wf.items, new Date(), null);
+  const assetsByIndex = new Map<number, LoadedAstroTooAsset>();
+  await Promise.all(
+    wf.items.map(async (item, idx) => {
+      if (!item.localAsset) return;
+      try {
+        assetsByIndex.set(idx, await loadAstroTooAsset(item.localAsset));
+      } catch {
+        // Ignore broken element asset in thumbnail.
+      }
+    }),
+  );
+
+  drawAstroTooItems(ctx, wf.items, new Date(), null, assetsByIndex, 0);
 }
 
 onMounted(() => void paint());

@@ -3,6 +3,12 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ASTROTOO_CANVAS_SIZE } from '../../constants';
 import type { AstroTooClockItem } from '../../types/astrotoo';
 import type { ScreenImage } from '../../types/screen';
+import {
+  assetCacheKey,
+  isAstroTooRotatingDisp,
+  loadAstroTooAsset,
+  type LoadedAstroTooAsset,
+} from '../../utils/astrotooAssets';
 import { drawAstroTooItems } from '../../utils/astrotooRender';
 import { loadScreenImage } from '../../utils/screenRender';
 
@@ -28,9 +34,24 @@ const emit = defineEmits<{
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 let loadedBg: HTMLImageElement | null = null;
 let bgKey = '';
+const assetsByIndex = new Map<number, LoadedAstroTooAsset>();
+let assetsSeq = 0;
+let startTimeMs = performance.now();
+let clockTimer: number | undefined;
+let rafId: number | undefined;
 let dragState: { idx: number; startX: number; startY: number; origX: number; origY: number } | null = null;
 
-function paint() {
+function needsAnimationLoop(): boolean {
+  for (const item of props.items) {
+    if (isAstroTooRotatingDisp(item.disp)) return true;
+  }
+  for (const asset of assetsByIndex.values()) {
+    if (asset.frames.length > 1) return true;
+  }
+  return false;
+}
+
+function paint(elapsedMs = performance.now() - startTimeMs) {
   const canvas = canvasRef.value;
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
@@ -49,7 +70,31 @@ function paint() {
     ctx.drawImage(loadedBg, (size - w) / 2, (size - h) / 2, w, h);
   }
 
-  drawAstroTooItems(ctx, props.items, new Date(), props.selectedIndex);
+  drawAstroTooItems(ctx, props.items, new Date(), props.selectedIndex, assetsByIndex, elapsedMs);
+}
+
+function stopLoops() {
+  if (clockTimer !== undefined) {
+    window.clearInterval(clockTimer);
+    clockTimer = undefined;
+  }
+  if (rafId !== undefined) {
+    window.cancelAnimationFrame(rafId);
+    rafId = undefined;
+  }
+}
+
+function syncLoop() {
+  stopLoops();
+  if (needsAnimationLoop()) {
+    const tick = (ts: number) => {
+      paint(ts - startTimeMs);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+  } else {
+    clockTimer = window.setInterval(() => paint(), 1000);
+  }
 }
 
 async function refreshBackground() {
@@ -77,6 +122,32 @@ async function refreshBackground() {
       paint();
     }
   }
+}
+
+async function refreshItemAssets() {
+  const seq = ++assetsSeq;
+  const next = new Map<number, LoadedAstroTooAsset>();
+  const uniqueLoads = new Map<string, Promise<LoadedAstroTooAsset | null>>();
+
+  await Promise.all(
+    props.items.map(async (item, idx) => {
+      if (!item.localAsset) return;
+      const key = assetCacheKey(item.localAsset);
+      let p = uniqueLoads.get(key);
+      if (!p) {
+        p = loadAstroTooAsset(item.localAsset).catch(() => null);
+        uniqueLoads.set(key, p);
+      }
+      const loaded = await p;
+      if (loaded) next.set(idx, loaded);
+    }),
+  );
+
+  if (seq !== assetsSeq) return;
+  assetsByIndex.clear();
+  for (const [idx, asset] of next) assetsByIndex.set(idx, asset);
+  syncLoop();
+  paint();
 }
 
 function toCanvasCoords(e: PointerEvent): { x: number; y: number } {
@@ -128,20 +199,31 @@ function onPointerUp(e: PointerEvent) {
   dragState = null;
 }
 
-let clockTimer: number | undefined;
-
 onMounted(() => {
+  startTimeMs = performance.now();
   void refreshBackground();
+  void refreshItemAssets();
+  syncLoop();
   paint();
-  clockTimer = window.setInterval(paint, 1000);
 });
 
 onBeforeUnmount(() => {
-  if (clockTimer !== undefined) window.clearInterval(clockTimer);
+  stopLoops();
 });
 
 watch(() => props.backgroundImage, () => void refreshBackground(), { deep: true });
-watch(() => [props.backgroundColor, props.items, props.selectedIndex], paint, { deep: true });
+watch(
+  () => props.items.map((it) => (it.localAsset ? assetCacheKey(it.localAsset) : '')).join('|'),
+  () => void refreshItemAssets(),
+);
+watch(
+  () => [props.backgroundColor, props.items, props.selectedIndex],
+  () => {
+    syncLoop();
+    paint();
+  },
+  { deep: true },
+);
 </script>
 
 <template>

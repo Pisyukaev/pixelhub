@@ -152,9 +152,15 @@ export async function pruneStoredImages(): Promise<void> {
     const key = localStorage.key(i);
     if (!key?.startsWith(ASTROTOO_PREFIX)) continue;
     try {
-      const list = JSON.parse(localStorage.getItem(key) ?? '[]') as { backgroundImage?: ScreenConfig['image'] }[];
+      const list = JSON.parse(localStorage.getItem(key) ?? '[]') as {
+        backgroundImage?: ScreenConfig['image'];
+        items?: { localAsset?: ScreenConfig['image'] }[];
+      }[];
       for (const wf of Array.isArray(list) ? list : []) {
         if (wf?.backgroundImage?.type === 'stored') keep.add(wf.backgroundImage.source);
+        for (const item of Array.isArray(wf?.items) ? wf.items : []) {
+          if (item?.localAsset?.type === 'stored') keep.add(item.localAsset.source);
+        }
       }
     } catch {
       return;

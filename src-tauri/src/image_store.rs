@@ -42,7 +42,16 @@ fn format_info(format: ImageFormat) -> Option<(&'static str, &'static str)> {
     }
 }
 
+const DIVM_MIME: &str = "application/x-divoom-jpeg-gif";
+
+fn is_divm(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && &bytes[..4] == b"DIVM"
+}
+
 fn mime_of_extension(ext: &str) -> Option<&'static str> {
+    if ext == "divm" {
+        return Some(DIVM_MIME);
+    }
     [
         ImageFormat::Png,
         ImageFormat::Jpeg,
@@ -77,8 +86,14 @@ pub fn store_in(dir: &Path, source: &Path) -> Result<String, String> {
 
 /// Stores a picture's bytes in `dir` and returns its stored name.
 pub fn store_bytes(dir: &Path, bytes: &[u8]) -> Result<String, String> {
-    let format = image::guess_format(bytes).map_err(|_| "The file is not a picture".to_string())?;
-    let (ext, _) = format_info(format).ok_or_else(|| format!("Unsupported image format: {:?}", format))?;
+    let ext = if is_divm(bytes) {
+        "divm"
+    } else {
+        let format = image::guess_format(bytes).map_err(|_| "The file is not a picture".to_string())?;
+        format_info(format)
+            .ok_or_else(|| format!("Unsupported image format: {:?}", format))?
+            .0
+    };
     let name = format!("{:016x}.{}", content_hash(bytes), ext);
 
     let target = dir.join(&name);
@@ -248,6 +263,29 @@ mod tests {
         assert!(!store.join(&b).exists());
         assert!(store.join("readme.txt").exists());
         assert_eq!(prune_in(&root.join("missing"), &[]).unwrap(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stores_and_reads_divm_animation() {
+        let root = temp_dir("divm");
+        let store = root.join("images");
+        let mut divm = Vec::new();
+        divm.extend_from_slice(b"DIVM");
+        divm.extend_from_slice(&1u16.to_le_bytes());
+        divm.extend_from_slice(&100u16.to_le_bytes());
+        divm.extend_from_slice(&0u32.to_le_bytes());
+        divm.extend_from_slice(b"\xff\xd8\xff\xd9");
+
+        let name = store_bytes(&store, &divm).unwrap();
+        assert!(is_stored_name(&name), "{name}");
+        assert!(name.ends_with(".divm"));
+
+        let url = read_in(&store, &name).unwrap();
+        let b64 = url
+            .strip_prefix("data:application/x-divoom-jpeg-gif;base64,")
+            .expect(&url);
+        assert_eq!(general_purpose::STANDARD.decode(b64).unwrap(), divm);
         let _ = fs::remove_dir_all(&root);
     }
 }

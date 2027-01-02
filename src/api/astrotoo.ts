@@ -5,6 +5,7 @@ import type {
   AstroTooClockItem,
   AstroTooDeviceClock,
   AstroTooFont,
+  AstroTooItemAssetUpload,
   AstroTooShareResult,
 } from '../types/astrotoo';
 
@@ -56,7 +57,9 @@ export const astrotooCreateWatchface = (
   deviceId: number | null | undefined,
   clockName: string,
   backgroundData: string,
-  items: AstroTooClockItem[],
+  items: Omit<AstroTooClockItem, 'localAsset'>[],
+  backgroundColor?: string | null,
+  itemAssets?: AstroTooItemAssetUpload[],
 ): Promise<number> =>
   invoke<number>('astrotoo_create_watchface', {
     ipAddress,
@@ -64,6 +67,8 @@ export const astrotooCreateWatchface = (
     clockName,
     backgroundData,
     items,
+    backgroundColor: backgroundColor ?? null,
+    itemAssets: itemAssets && itemAssets.length > 0 ? itemAssets : null,
   });
 
 export const astrotooPatchWatchface = (
@@ -72,7 +77,9 @@ export const astrotooPatchWatchface = (
   clockId: number,
   clockName: string | null | undefined,
   backgroundData: string | null | undefined,
-  items: AstroTooClockItem[],
+  items: Omit<AstroTooClockItem, 'localAsset'>[],
+  backgroundColor?: string | null,
+  itemAssets?: AstroTooItemAssetUpload[],
 ): Promise<void> =>
   invoke<void>('astrotoo_patch_watchface', {
     ipAddress,
@@ -81,6 +88,8 @@ export const astrotooPatchWatchface = (
     clockName: clockName ?? null,
     backgroundData: backgroundData ?? null,
     items,
+    backgroundColor: backgroundColor ?? null,
+    itemAssets: itemAssets && itemAssets.length > 0 ? itemAssets : null,
   });
 
 export const astrotooShareWatchface = (params: {

@@ -1,5 +1,6 @@
 import { ASTROTOO_CANVAS_SIZE } from '../constants';
 import type { AstroTooClockItem, SavedAstroTooWatchface } from '../types/astrotoo';
+import type { ScreenImage } from '../types/screen';
 
 export const ASTROTOO_WATCHFACES_PREFIX = 'astrotoo_watchfaces_';
 
@@ -26,16 +27,34 @@ function asHexColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
+function asScreenImage(value: unknown): ScreenImage | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const img = value as Partial<ScreenImage>;
+  if (
+    (img.type === 'stored' || img.type === 'local' || img.type === 'url') &&
+    typeof img.source === 'string' &&
+    img.source.trim().length > 0
+  ) {
+    return {
+      type: img.type,
+      source: img.source.trim(),
+      ...(typeof img.name === 'string' && img.name.trim() ? { name: img.name.trim() } : {}),
+    };
+  }
+  return undefined;
+}
+
 export function normalizeAstroTooItem(raw: Partial<AstroTooClockItem>, index: number): AstroTooClockItem {
   const aligRaw = Math.round(asNumber(raw.alig, 3));
   const alig = aligRaw === 4 || aligRaw === 3 || aligRaw === 5 ? aligRaw : 3;
   const rawId = typeof raw.item_id === 'string' ? raw.item_id.trim() : '';
+  const localAsset = asScreenImage(raw.localAsset);
 
   return {
     item_id: rawId || `DispItem_${index + 1}`,
     disp: Math.max(0, Math.round(asNumber(raw.disp, 4))),
     font: Math.max(0, Math.round(asNumber(raw.font, 6))),
-    size: Math.max(8, Math.min(280, Math.round(asNumber(raw.size, 64)))),
+    size: Math.max(0, Math.min(280, Math.round(asNumber(raw.size, 64)))),
     x: Math.round(asNumber(raw.x, 0)),
     y: Math.round(asNumber(raw.y, 0)),
     w: Math.max(16, Math.min(ASTROTOO_CANVAS_SIZE, Math.round(asNumber(raw.w, 200)))),
@@ -51,7 +70,17 @@ export function normalizeAstroTooItem(raw: Partial<AstroTooClockItem>, index: nu
     color_1: asHexColor(raw.color_1, '#ffffff'),
     color_2: asHexColor(raw.color_2, '#000000'),
     info: typeof raw.info === 'string' ? raw.info : '',
+    ...(localAsset ? { localAsset } : {}),
   };
+}
+
+/** Strips client-only fields (`localAsset`) before sending items to Rust or exporting JSON. */
+export function toWireAstroTooItems(items: AstroTooClockItem[]): Omit<AstroTooClockItem, 'localAsset'>[] {
+  return items.map((item, idx) => {
+    const normalized = normalizeAstroTooItem(item, idx);
+    const { localAsset: _localAsset, ...wire } = normalized;
+    return wire;
+  });
 }
 
 export function createDefaultWatchface(name = 'AstroToo'): SavedAstroTooWatchface {
@@ -130,7 +159,7 @@ export function saveAstroTooWatchfaces(ip: string, list: SavedAstroTooWatchface[
 
 /** Exports a watchface in AstroToo's `watchface-config.schema.json` format. */
 export function exportWatchfaceJson(wf: SavedAstroTooWatchface): string {
-  const items = wf.items.map((item, idx) => normalizeAstroTooItem(item, idx));
+  const items = toWireAstroTooItems(wf.items);
   return JSON.stringify(
     {
       ClockId: wf.clockId || 0,

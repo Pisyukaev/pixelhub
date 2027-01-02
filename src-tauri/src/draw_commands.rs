@@ -437,6 +437,12 @@ pub async fn upload_animated_image(
 #[tauri::command]
 pub async fn fetch_image_base64(url: String) -> Result<String, String> {
     let bytes = download_image(&url).await?;
+    if bytes.len() >= 8 && &bytes[..4] == b"DIVM" {
+        return Ok(format!(
+            "data:application/x-divoom-jpeg-gif;base64,{}",
+            general_purpose::STANDARD.encode(&bytes)
+        ));
+    }
     let format = image::guess_format(&bytes)
         .map_err(|e| format!("Failed to decode image: {}", e))?;
     let mime = match format {

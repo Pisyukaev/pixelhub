@@ -113,9 +113,15 @@ function storedImages(storage: Record<string, string>): string[] {
       }
     } else if (key.startsWith(DEVICE_PREFIXES.astrotooWatchfaces)) {
       try {
-        const list = JSON.parse(value) as { backgroundImage?: ScreenConfigs[number]['image'] }[];
+        const list = JSON.parse(value) as {
+          backgroundImage?: ScreenConfigs[number]['image'];
+          items?: { localAsset?: ScreenConfigs[number]['image'] }[];
+        }[];
         for (const wf of Array.isArray(list) ? list : []) {
           if (wf?.backgroundImage?.type === 'stored') names.add(wf.backgroundImage.source);
+          for (const item of Array.isArray(wf?.items) ? wf.items : []) {
+            if (item?.localAsset?.type === 'stored') names.add(item.localAsset.source);
+          }
         }
       } catch {
         // Ignore broken AstroToo watchface JSON.
