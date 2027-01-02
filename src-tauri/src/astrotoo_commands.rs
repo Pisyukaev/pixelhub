@@ -6,16 +6,95 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use base64::{engine::general_purpose, Engine as _};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::astrotoo_protocol::{
-    astrotoo_url, build_envelope, build_multipart_body, check_astrotoo_response,
-    encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id, parse_brightness, parse_capabilities,
-    parse_clock_info, parse_device_clock_list, parse_font_list, parse_share_result,
-    remap_unavailable_fonts, truncate_utf8, AstroTooCapabilities, AstroTooClockInfo,
-    AstroTooClockItem, AstroTooDeviceClock, AstroTooFont, AstroTooShareResult, BOUNDARY_ASSET,
+    astrotoo_url, build_envelope, build_multipart_body, build_ustar_archive,
+    check_astrotoo_response, encode_astrotoo_jpeg, ensure_item_ids, extract_clock_id,
+    parse_brightness, parse_capabilities, parse_clock_info, parse_device_clock_list,
+    parse_font_list, parse_share_result, prepare_astrotoo_slot_asset, remap_unavailable_fonts,
+    truncate_utf8, AstroTooCapabilities, AstroTooClockInfo, AstroTooClockItem,
+    AstroTooDeviceClock, AstroTooFont, AstroTooShareResult, ASTROTOO_CANVAS_SIZE, BOUNDARY_ASSET,
     BOUNDARY_CREATE, BOUNDARY_PATCH, CLOUD_CHINA_REVIEW_BASE,
 };
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AstroTooItemAssetUpload {
+    pub item_index: usize,
+    pub data: String,
+}
+
+fn parse_hex_rgb(hex: Option<&str>) -> [u8; 3] {
+    let Some(raw) = hex.map(str::trim) else {
+        return [0, 0, 0];
+    };
+    let s = raw.strip_prefix('#').unwrap_or(raw);
+    if s.len() != 6 {
+        return [0, 0, 0];
+    }
+    let Ok(r) = u8::from_str_radix(&s[0..2], 16) else {
+        return [0, 0, 0];
+    };
+    let Ok(g) = u8::from_str_radix(&s[2..4], 16) else {
+        return [0, 0, 0];
+    };
+    let Ok(b) = u8::from_str_radix(&s[4..6], 16) else {
+        return [0, 0, 0];
+    };
+    [r, g, b]
+}
+
+async fn prepare_bundled_assets(
+    items: &mut [AstroTooClockItem],
+    item_assets: Option<Vec<AstroTooItemAssetUpload>>,
+    bg_rgb: [u8; 3],
+    is_create: bool,
+) -> Result<Vec<(usize, String, Vec<u8>)>, String> {
+    let mut prepared_list: Vec<(usize, String, Vec<u8>)> = Vec::new();
+    let mut bundled_indices = std::collections::HashSet::new();
+
+    if let Some(uploads) = item_assets {
+        for upload in uploads {
+            let idx = upload.item_index;
+            let Some(item) = items.get(idx) else {
+                continue;
+            };
+            let target_w = item.w.clamp(1, ASTROTOO_CANVAS_SIZE);
+            let target_h = item.h.clamp(1, ASTROTOO_CANVAS_SIZE);
+            let (raw_bytes, _) = decode_raw_data_url(&upload.data)?;
+
+            let prepared = tokio::task::spawn_blocking(move || {
+                prepare_astrotoo_slot_asset(&raw_bytes, target_w, target_h, bg_rgb)
+            })
+            .await
+            .map_err(|e| format!("Element asset preparation task failed: {}", e))??;
+
+            let leaf = format!("element_{}.{}", idx, prepared.ext);
+            if let Some(slot) = items.get_mut(idx) {
+                slot.image_addr = leaf.clone();
+                slot.bundle_image = Some(leaf.clone());
+            }
+            bundled_indices.insert(idx);
+            prepared_list.push((idx, leaf, prepared.bytes));
+        }
+    }
+
+    if is_create {
+        for (idx, item) in items.iter_mut().enumerate() {
+            if bundled_indices.contains(&idx) {
+                continue;
+            }
+            let addr = item.image_addr.trim();
+            if !addr.is_empty() && !addr.starts_with("http://") && !addr.starts_with("https://") {
+                item.image_addr.clear();
+            }
+            item.bundle_image = None;
+        }
+    }
+
+    Ok(prepared_list)
+}
 
 const JSON_TIMEOUT: Duration = Duration::from_secs(10);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -500,6 +579,8 @@ pub async fn astrotoo_create_watchface(
     clock_name: String,
     background_data: String,
     mut items: Vec<AstroTooClockItem>,
+    background_color: Option<String>,
+    item_assets: Option<Vec<AstroTooItemAssetUpload>>,
 ) -> Result<u64, String> {
     let clean_name = truncate_utf8(clock_name.trim(), 63).to_string();
     if clean_name.is_empty() {
@@ -511,15 +592,30 @@ pub async fn astrotoo_create_watchface(
         .await
         .map_err(|e| format!("JPEG encoding task failed: {}", e))??;
 
+    let bg_rgb = parse_hex_rgb(background_color.as_deref());
+    let bundled = prepare_bundled_assets(&mut items, item_assets, bg_rgb, true).await?;
+
     let device_fonts = try_fetch_device_fonts(&ip_address, device_id).await;
     remap_unavailable_fonts(&mut items, &device_fonts);
     let item_id_list = ensure_item_ids(&mut items);
+
+    let (dial_assets, upload_bytes, upload_filename) = if bundled.is_empty() {
+        ("image", jpeg_bytes, "clock_bg.jpg")
+    } else {
+        let mut tar_entries: Vec<(&str, &[u8])> = Vec::with_capacity(1 + bundled.len());
+        tar_entries.push(("clock_bg.jpg", &jpeg_bytes));
+        for (_, leaf, bytes) in &bundled {
+            tar_entries.push((leaf.as_str(), bytes.as_slice()));
+        }
+        let tar = build_ustar_archive(&tar_entries);
+        ("bundle", tar, "clock_assets.tar")
+    };
 
     let meta = build_envelope(
         "Device/CreateLocalClock",
         device_id,
         json!({
-            "DialAssets": "image",
+            "DialAssets": dial_assets,
             "ClockName": clean_name,
             "NameCn": clean_name,
             "NameEn": clean_name,
@@ -533,8 +629,8 @@ pub async fn astrotoo_create_watchface(
         &ip_address,
         "/create_local_clock",
         &meta,
-        &jpeg_bytes,
-        "clock_bg.jpg",
+        &upload_bytes,
+        upload_filename,
         BOUNDARY_CREATE,
     )
     .await?;
@@ -552,7 +648,12 @@ pub async fn astrotoo_patch_watchface(
     clock_name: Option<String>,
     background_data: Option<String>,
     mut items: Vec<AstroTooClockItem>,
+    background_color: Option<String>,
+    item_assets: Option<Vec<AstroTooItemAssetUpload>>,
 ) -> Result<(), String> {
+    let bg_rgb = parse_hex_rgb(background_color.as_deref());
+    let bundled = prepare_bundled_assets(&mut items, item_assets, bg_rgb, false).await?;
+
     let device_fonts = try_fetch_device_fonts(&ip_address, device_id).await;
     remap_unavailable_fonts(&mut items, &device_fonts);
     let item_id_list = ensure_item_ids(&mut items);
@@ -571,7 +672,51 @@ pub async fn astrotoo_patch_watchface(
     extra.insert("ItemList".to_string(), json!(items));
     extra.insert("ItemIdList".to_string(), json!(item_id_list));
 
-    if let Some(bg_data) = background_data.filter(|s| !s.trim().is_empty()) {
+    if !bundled.is_empty() {
+        let jpeg_bytes = if let Some(bg_data) = background_data.filter(|s| !s.trim().is_empty()) {
+            let bg_img = crate::draw_commands::decode_base64_image(&bg_data)?;
+            tokio::task::spawn_blocking(move || encode_astrotoo_jpeg(&bg_img))
+                .await
+                .map_err(|e| format!("JPEG encoding task failed: {}", e))??
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let solid = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                    ASTROTOO_CANVAS_SIZE,
+                    ASTROTOO_CANVAS_SIZE,
+                    image::Rgb(bg_rgb),
+                ));
+                encode_astrotoo_jpeg(&solid)
+            })
+            .await
+            .map_err(|e| format!("JPEG encoding task failed: {}", e))??
+        };
+
+        let mut tar_entries: Vec<(&str, &[u8])> = Vec::with_capacity(1 + bundled.len());
+        tar_entries.push(("clock_bg.jpg", &jpeg_bytes));
+        let mut item_patch_list = Vec::with_capacity(bundled.len());
+        for (idx, leaf, bytes) in &bundled {
+            tar_entries.push((leaf.as_str(), bytes.as_slice()));
+            item_patch_list.push(json!({
+                "index": idx,
+                "patch": { "bundle_image": leaf },
+            }));
+        }
+        let tar = build_ustar_archive(&tar_entries);
+
+        extra.insert("DialAssets".to_string(), json!("bundle"));
+        extra.insert("ItemPatchList".to_string(), json!(item_patch_list));
+        let meta = build_envelope("Device/PatchLocalClockInfo", device_id, Value::Object(extra));
+        post_multipart(
+            &ip_address,
+            "/patch_local_clock",
+            &meta,
+            &tar,
+            "clock_assets.tar",
+            BOUNDARY_PATCH,
+        )
+        .await
+        .map(|_| ())
+    } else if let Some(bg_data) = background_data.filter(|s| !s.trim().is_empty()) {
         let bg_img = crate::draw_commands::decode_base64_image(&bg_data)?;
         let jpeg_bytes = tokio::task::spawn_blocking(move || encode_astrotoo_jpeg(&bg_img))
             .await
@@ -839,6 +984,8 @@ mod tests {
             "New Watch".into(),
             test_png_data_url(100, 100),
             vec![item],
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -890,6 +1037,8 @@ mod tests {
             Some("Updated".into()),
             None,
             vec![item.clone()],
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -902,9 +1051,134 @@ mod tests {
             Some("Updated".into()),
             Some(test_png_data_url(64, 64)),
             vec![item],
+            None,
+            None,
         )
         .await
         .unwrap();
+    }
+
+    fn test_animated_gif_data_url() -> String {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+        let mut buf = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut buf);
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            let frames = [[255u8, 0, 0, 255], [0, 255, 0, 255]]
+                .into_iter()
+                .map(|c| {
+                    Frame::from_parts(
+                        RgbaImage::from_pixel(32, 32, Rgba(c)),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    )
+                });
+            enc.encode_frames(frames).unwrap();
+        }
+        format!(
+            "data:image/gif;base64,{}",
+            general_purpose::STANDARD.encode(&buf)
+        )
+    }
+
+    #[tokio::test]
+    async fn create_and_patch_with_animated_assets_send_ustar_bundle() {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/divoom_api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "FontList": [{ "id": 6, "type": 1, "name": "Heavy", "AvailableLocally": true }]
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/create_local_clock"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "ClockId": 60456
+            })))
+            .expect(1)
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/patch_local_clock"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "ReturnCode": 0,
+                "ClockId": 60456
+            })))
+            .expect(1)
+            .mount(&s)
+            .await;
+
+        let items: Vec<AstroTooClockItem> = vec![
+            serde_json::from_value(json!({ "disp": 13, "w": 64, "h": 64, "image_addr": "stale.png" })).unwrap(),
+            serde_json::from_value(json!({ "disp": 4, "font": 6, "image_addr": "missing.bin" })).unwrap(),
+            serde_json::from_value(json!({ "disp": 173, "w": 48, "h": 48 })).unwrap(),
+        ];
+        let fake_webp = b"RIFF\x18\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x0f\x00\x00\x0f\x00\x00ANIM";
+        let webp_url = format!(
+            "data:image/webp;base64,{}",
+            general_purpose::STANDARD.encode(fake_webp)
+        );
+        let uploads = vec![
+            AstroTooItemAssetUpload { item_index: 0, data: test_animated_gif_data_url() },
+            AstroTooItemAssetUpload { item_index: 2, data: webp_url },
+        ];
+
+        let created_id = astrotoo_create_watchface(
+            host(&s),
+            Some(300396998),
+            "Animated".into(),
+            test_png_data_url(80, 80),
+            items.clone(),
+            Some("#112233".into()),
+            Some(uploads.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created_id, 60456);
+
+        astrotoo_patch_watchface(
+            host(&s),
+            Some(300396998),
+            60456,
+            Some("Animated".into()),
+            None,
+            items,
+            Some("#112233".into()),
+            Some(uploads),
+        )
+        .await
+        .unwrap();
+
+        let reqs = s.received_requests().await.unwrap();
+        let create_body = String::from_utf8_lossy(
+            &reqs.iter().find(|r| r.url.path() == "/create_local_clock").unwrap().body,
+        )
+        .to_string();
+        assert!(create_body.contains("filename=\"clock_assets.tar\""));
+        assert!(create_body.contains("\"DialAssets\":\"bundle\""));
+        assert!(create_body.contains("\"bundle_image\":\"element_0.bin\""));
+        assert!(create_body.contains("\"bundle_image\":\"element_2.webp\""));
+        assert!(!create_body.contains("missing.bin"), "non-bundled local ref cleared on create");
+        assert!(create_body.contains("clock_bg.jpg"));
+        assert!(create_body.contains("element_0.bin"));
+        assert!(create_body.contains("element_2.webp"));
+        assert!(create_body.contains("ustar"));
+        assert!(create_body.contains("DIVM"));
+
+        let patch_body = String::from_utf8_lossy(
+            &reqs.iter().find(|r| r.url.path() == "/patch_local_clock").unwrap().body,
+        )
+        .to_string();
+        assert!(patch_body.contains("filename=\"clock_assets.tar\""));
+        assert!(patch_body.contains("\"DialAssets\":\"bundle\""));
+        assert!(patch_body.contains("\"ItemPatchList\""));
+        assert!(patch_body.contains("\"bundle_image\":\"element_0.bin\""));
+        assert!(patch_body.contains("\"bundle_image\":\"element_2.webp\""));
     }
 
     #[tokio::test]

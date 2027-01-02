@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import type { ScreenConfig, ScreenConfigs, ScreenImage } from '../types/screen';
+import { collectAssistantStoredImages } from './assistantMascots';
 
 /**
  * Pictures chosen from disk are copied into the app data folder
@@ -152,13 +153,22 @@ export async function pruneStoredImages(): Promise<void> {
     const key = localStorage.key(i);
     if (!key?.startsWith(ASTROTOO_PREFIX)) continue;
     try {
-      const list = JSON.parse(localStorage.getItem(key) ?? '[]') as { backgroundImage?: ScreenConfig['image'] }[];
+      const list = JSON.parse(localStorage.getItem(key) ?? '[]') as {
+        backgroundImage?: ScreenConfig['image'];
+        items?: { localAsset?: ScreenConfig['image'] }[];
+      }[];
       for (const wf of Array.isArray(list) ? list : []) {
         if (wf?.backgroundImage?.type === 'stored') keep.add(wf.backgroundImage.source);
+        for (const item of Array.isArray(wf?.items) ? wf.items : []) {
+          if (item?.localAsset?.type === 'stored') keep.add(item.localAsset.source);
+        }
       }
     } catch {
       return;
     }
+  }
+  for (const name of collectAssistantStoredImages()) {
+    keep.add(name);
   }
   try {
     await invoke('prune_stored_images', { keep: [...keep] });

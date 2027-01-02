@@ -664,6 +664,56 @@ pub async fn get_dial_previews(ip_address: String) -> Result<DialPreviews, Strin
     Ok(DialPreviews { independence: info.lcd_independence, screens, whole })
 }
 
+/// Lightweight per-screen dial metadata without downloading preview images.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DialScreenSummary {
+    pub clock_id: u64,
+    pub select_index: u64,
+    pub name: Option<String>,
+}
+
+/// Lightweight whole-device dial metadata without downloading preview images.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WholeDialSummary {
+    pub clock_id: u64,
+    pub name: String,
+    pub selected_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DialSummary {
+    pub independence: u64,
+    pub screens: Vec<DialScreenSummary>,
+    pub whole: Option<WholeDialSummary>,
+}
+
+/// Fetches dial IDs and names from the Divoom cloud without downloading any
+/// preview image binaries.
+pub async fn get_dial_summary(ip_address: &str) -> Result<DialSummary, String> {
+    let info = get_lcd_info_from(CLOUD_BASE_URL, ip_address).await?;
+    let (names, whole) = tokio::join!(
+        dial_names(info.device_id),
+        get_whole_clock_list_at(CLOUD_BASE_URL, info.device_id)
+    );
+
+    let screens = selected_lcds(&info)
+        .into_iter()
+        .map(|lcd| DialScreenSummary {
+            clock_id: lcd.lcd_clock_id,
+            select_index: lcd.lcd_select_index,
+            name: names.get(&lcd.lcd_clock_id).cloned(),
+        })
+        .collect();
+
+    let whole = whole.ok().and_then(last_picked).map(|dial| WholeDialSummary {
+        clock_id: dial.clock_id,
+        name: dial.name,
+        selected_at: dial.selected_at,
+    });
+
+    Ok(DialSummary { independence: info.lcd_independence, screens, whole })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -28,6 +28,13 @@ export interface AstroTooClockItem {
   color_1: string;
   color_2: string;
   info: string;
+  /** Optional locally stored/referenced image or animation bound to this element (stripped on wire/export). */
+  localAsset?: ScreenImage;
+}
+
+export interface AstroTooItemAssetUpload {
+  item_index: number;
+  data: string;
 }
 
 /** Mirrors `AstroTooClockInfo` in `src-tauri/src/astrotoo_protocol.rs`. */

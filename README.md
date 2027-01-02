@@ -59,7 +59,7 @@ A Divoom device usually sits on the desk next to the computer, but it's set up f
 
 ### Dial gallery & AstroToo
 - **Dial gallery & widget settings**: browse the Divoom watchface gallery by category or search, apply dials to any device (or to a chosen Times Gate screen), and configure widget settings and playlists right from your PC.
-- **AstroToo**: live screen snapshot, 480×480 visual watchface editor (layers, fonts, colors, background upload, cloud share), screen power, brightness, 12/24-hour time, and brightness schedule & sleep settings.
+- **AstroToo**: live screen snapshot, 480×480 visual watchface editor (layers, fonts, colors, background upload, **animated image elements** via GIF / animated WebP / DIVM, cloud share), screen power, brightness, 12/24-hour time, and brightness schedule & sleep settings.
 
 ### Tools
 - Countdown timer with quick presets, Pomodoro timer (configurable work/break cycles and sound chime), stopwatch, and noise meter (dB).
@@ -82,6 +82,35 @@ See what each screen shows right now: dials picked in the Divoom app (with previ
 - **Brightness schedule & power saving**: set day and night brightness (or turn screens off at night) per device, and automatically turn screens off when the PC is locked, goes to sleep or turns its display off.
 - **Ambient light** (Times Gate): turn the light on or off, set its brightness, pick one of 12 effects and a color.
 - Online status of each device in the sidebar and on the home page. If the device doesn't accept a change, PixelHub tells you instead of failing silently.
+
+### AI Assistant Status
+- Displays live multi-agent coding assistant status across Times Gate, AstroToo, and Pixoo/Ditoo with 6 built-in animated pixel-art mascots (plus custom PNG/GIF sprites).
+- One-click hook setup for Claude Code, Antigravity, Gemini CLI, Cursor, Codex CLI, and OpenCode, plus a universal local webhook (`127.0.0.1:47633`).
+- Privacy-first: discards prompts, file paths, and command arguments; keeps only status, folder name, short tool/model labels, and metrics in memory.
+
+### MCP Server (AI Assistants)
+Let Claude Desktop, Claude Code, Cursor, LM Studio, or other MCP clients control your Divoom devices and read PC metrics locally — with no extra API keys or cloud LLMs. The server uses Streamable HTTP on `127.0.0.1:47636/mcp`, is **off by default**, and requires a random per-install access token (`Authorization: Bearer <token>`, `X-Api-Key: <token>`, or `?token=<token>`).
+
+**Setup**
+1. Open **Settings → MCP Server (AI Assistants)** and turn it on.
+2. Copy the universal connection prompt from Settings and paste it into your AI agent:
+
+```text
+Connect the local PixelHub MCP server (Streamable HTTP):
+- Name: pixelhub
+- URL: http://127.0.0.1:47636/mcp
+- Auth header: Authorization: Bearer <TOKEN> (also accepts X-Api-Key: <TOKEN> or ?token=<TOKEN>)
+- If the client supports only stdio MCP, use the bridge:
+  npx -y mcp-remote http://127.0.0.1:47636/mcp --header "Authorization: Bearer <TOKEN>"
+
+After connecting, verify it works by calling list_devices.
+```
+
+Tools include `list_devices`, `get_device_screens`, `get_system_metrics`, `set_brightness`, `set_screen_power`, `set_ambient_light`, `send_screen_text`, `send_screen_image`, `select_dial`, and `set_pc_monitor`. They work across all Divoom devices through one unified pipeline (Times Gate 5×128×128, AstroToo 480×480 with native `astrotoo_items`, Pixoo 64/32/16/Max/Mini, Ditoo*, etc.), support vector `shapes`, local/inline backgrounds, return PNG preview images so the agent can refine layouts, and support `save: true` to persist screens across restarts. Live placeholders (Times Gate) and PC Monitor only update while PixelHub is running.
+
+### Local HTTP API
+- Optional, token-protected local HTTP API (`127.0.0.1:47635`, **off by default**; opt-in LAN access) for scripts, Home Assistant, OBS, and CI integrations.
+- Control brightness and screen power, send static or animated images and text to screens, and switch profiles.
 
 ### App
 - Finds your devices automatically through the Divoom cloud, or add one by its IP address. Devices are remembered, so they are listed and get their screens even when the Divoom cloud is down.

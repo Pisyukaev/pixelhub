@@ -169,6 +169,38 @@ export const MEDIA_VALUES: { key: string; sample: string }[] = [
 ];
 
 /**
+ * AI coding assistant values (src-tauri/src/assistant.rs).
+ * Includes global (`agent_*`), per-slot (`agent_s0_*`..`agent_s4_*`), and
+ * issue #76 compatibility aliases (`claude_*`).
+ */
+const ASSISTANT_SLOT_SAMPLES: [string, string][] = [
+  ['status', 'WORKING'],
+  ['name', 'CLAUDE'],
+  ['tool', 'Edit'],
+  ['project', 'pixelhub'],
+  ['model', 'Opus'],
+  ['ctx', '42%'],
+  ['cost', '$0.45'],
+  ['limit', 'L18%'],
+  ['meta', '42% $0.45'],
+];
+
+export const ASSISTANT_VALUES: { key: string; sample: string }[] = [
+  ...ASSISTANT_SLOT_SAMPLES.map(([field, sample]) => ({ key: `agent_${field}`, sample })),
+  { key: 'agent_count', sample: '2' },
+  ...[0, 1, 2, 3, 4].flatMap((slot) =>
+    ASSISTANT_SLOT_SAMPLES.map(([field, sample]) => ({
+      key: `agent_s${slot}_${field}`,
+      sample,
+    })),
+  ),
+  { key: 'claude_status', sample: 'WORKING' },
+  { key: 'claude_ctx', sample: '42%' },
+  { key: 'claude_cost', sample: '$0.45' },
+  { key: 'claude_limit', sample: 'L18%' },
+];
+
+/**
  * Device fonts for live values, checked on a Times Gate. The device draws live
  * values itself, so only its own fonts can be used, and an id it lacks hangs
  * the whole screen on "loading...": don't add ids without trying them.
@@ -243,18 +275,32 @@ export const ASTROTOO_ALIGN_OPTIONS: { labelKey: string; value: number }[] = [
   { labelKey: 'alignRight', value: 5 },
 ];
 
+/** General-purpose image / continuous-loop animation slots on AstroToo (each maps to a distinct firmware slot offset). */
+export const ASTROTOO_IMAGE_SLOTS = [13, 173, 174, 175, 125, 126, 46, 47, 48] as const;
+
 export interface AstroTooDispPreset {
   disp: number;
-  group: 'time' | 'date' | 'weather' | 'text';
+  group: 'image' | 'time' | 'date' | 'weather' | 'text';
   labelKey: string;
   sample: string;
   defaultW: number;
   defaultH: number;
   defaultSize: number;
+  /** Auto-pick the next unused disp from ASTROTOO_IMAGE_SLOTS when adding. */
+  autoSlot?: boolean;
+  /** Place full-screen (0, 0, 480, 480) behind existing elements. */
+  fullScreen?: boolean;
 }
 
 /** Verified display element IDs from AstroToo's `docs/generated/disp-catalog.json`. */
 export const ASTROTOO_DISP_PRESETS: AstroTooDispPreset[] = [
+  // Images & animations
+  { disp: 13, group: 'image', labelKey: 'imageAnim', sample: 'GIF/WebP', defaultW: 200, defaultH: 200, defaultSize: 0, autoSlot: true },
+  { disp: 13, group: 'image', labelKey: 'fullScreenAnim', sample: '480×480', defaultW: 480, defaultH: 480, defaultSize: 0, autoSlot: true, fullScreen: true },
+  { disp: 348, group: 'image', labelKey: 'rotatingImage', sample: '360°', defaultW: 120, defaultH: 120, defaultSize: 0 },
+  { disp: 131, group: 'image', labelKey: 'hourHand', sample: '12h', defaultW: 360, defaultH: 360, defaultSize: 0 },
+  { disp: 132, group: 'image', labelKey: 'minHand', sample: '60m', defaultW: 360, defaultH: 360, defaultSize: 0 },
+  { disp: 233, group: 'image', labelKey: 'secHand', sample: '60s', defaultW: 360, defaultH: 360, defaultSize: 0 },
   // Time
   { disp: 4, group: 'time', labelKey: 'hourMin', sample: '12:34', defaultW: 320, defaultH: 100, defaultSize: 96 },
   { disp: 5, group: 'time', labelKey: 'hourMinSec', sample: '12:34:56', defaultW: 380, defaultH: 90, defaultSize: 72 },

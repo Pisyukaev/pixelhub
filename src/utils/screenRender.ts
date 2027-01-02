@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { readFile } from '@tauri-apps/plugin-fs';
 
 import {
+  ASSISTANT_VALUES,
   CS2_VALUES,
   DEFAULT_DEVICE_FONT,
   DEFAULT_TEXT_ALIGNMENT,
@@ -35,7 +36,10 @@ export const MAX_GIF_FRAMES = 60;
 
 const PLACEHOLDER = /\{([a-z0-9_]+)\}/g;
 const SAMPLES = new Map(
-  [...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES, ...MEDIA_VALUES].map((v) => [v.key, v.sample]),
+  [...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES, ...MEDIA_VALUES, ...ASSISTANT_VALUES].map((v) => [
+    v.key,
+    v.sample,
+  ]),
 );
 
 /** True if the text has at least one known placeholder such as `{cpu}`. */
@@ -606,10 +610,63 @@ export async function sendScreen(
 }
 
 /**
- * Sends saved screen configs to a device. Empty screens are left alone so the
- * device keeps whatever dial it shows there.
+ * Returns the square canvas size for single-screen Pixoo/Ditoo devices, or
+ * `null` for Times Gate (uses 128×128 `LcdArray`) and AstroToo (uses port 9000).
  */
-export async function sendConfigsToDevice(deviceIp: string, screenConfigs: ScreenConfigs): Promise<void> {
+export function pixooCanvasSize(deviceType?: string): number | null {
+  if (!deviceType || deviceType === 'Times Gate' || deviceType === 'AstroToo') return null;
+  if (deviceType === 'Pixoo 32' || deviceType === 'Pixoo Max' || deviceType === 'Pixoo Mini') return 32;
+  if (
+    deviceType === 'Pixoo 16' ||
+    deviceType === 'Ditoo' ||
+    deviceType === 'Ditoo Plus' ||
+    deviceType === 'Ditoo Pro'
+  ) {
+    return 16;
+  }
+  return 64;
+}
+
+/**
+ * Sends saved screen configs to a device. Empty screens are left alone so the
+ * device keeps whatever dial it shows there. Pixoo/Ditoo devices send screen 0
+ * via the RGB888 Pixoo command at their native canvas size.
+ */
+export async function sendConfigsToDevice(
+  deviceIp: string,
+  screenConfigs: ScreenConfigs,
+  deviceType?: string,
+): Promise<void> {
+  const pixooSize = pixooCanvasSize(deviceType);
+  if (pixooSize !== null) {
+    const config = screenConfigs[0];
+    if (!config || (!config.image && config.texts.length === 0)) return;
+    try {
+      if (config.image) {
+        const asset = await loadScreenImageAsset(config.image);
+        if (asset.gifFrames > 1) {
+          await invoke('upload_pixoo_animated_image', {
+            ipAddress: deviceIp,
+            canvasSize: pixooSize,
+            data: asset.dataUrl,
+            overlay: null,
+          });
+          return;
+        }
+      }
+      const { dataUrl, imageError } = await renderScreen(config, { liveTexts: true });
+      if (imageError) throw new Error(imageError);
+      await invoke('upload_pixoo_image_data', {
+        ipAddress: deviceIp,
+        canvasSize: pixooSize,
+        data: dataUrl,
+      });
+    } catch (error) {
+      console.error(`Error sending Pixoo screen to ${deviceIp}:`, error);
+    }
+    return;
+  }
+
   for (let i = 0; i < 5; i++) {
     const config = screenConfigs[i];
     if (!config || (!config.image && config.texts.length === 0)) continue;

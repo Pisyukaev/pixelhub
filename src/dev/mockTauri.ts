@@ -64,10 +64,63 @@ const lanOnlyIps = new Set(['192.168.1.99']);
 // remembered devices are still shown and answer on the LAN.
 let cloudDown = false;
 const offlineIps = new Set<string>();
+
+interface MockAssistantSession {
+  session_id: string;
+  agent: string;
+  state: string;
+  tool: string | null;
+  project: string | null;
+  model: string | null;
+  context_pct: number | null;
+  cost_usd: number | null;
+  limit_pct: number | null;
+  label: string | null;
+  updated_at_ms: number;
+  age_secs: number;
+}
+
+const mockAssistantSessions = new Map<string, MockAssistantSession>();
+const mockAssistantIntegrations = [
+  { agent: 'claude', detected: true, installed: false, statusline_installed: false, config_path: '~/.claude/settings.json', note: null },
+  { agent: 'antigravity', detected: true, installed: false, statusline_installed: false, config_path: '~/.gemini/config/hooks.json', note: null },
+  { agent: 'gemini', detected: true, installed: false, statusline_installed: false, config_path: '~/.gemini/settings.json', note: null },
+  { agent: 'cursor', detected: true, installed: false, statusline_installed: false, config_path: '~/.cursor/hooks.json', note: null },
+  { agent: 'codex', detected: false, installed: false, statusline_installed: false, config_path: '~/.codex/config.toml', note: null },
+  { agent: 'opencode', detected: false, installed: false, statusline_installed: false, config_path: '~/.config/opencode/plugins/pixelhub-status.js', note: null },
+];
+
+function upsertMockAssistant(agent: string, state: string, opts: Record<string, unknown> = {}) {
+  const id = String(opts.session_id ?? `mock-${agent}`);
+  if (state === 'end') {
+    mockAssistantSessions.delete(id);
+    return;
+  }
+  const prev = mockAssistantSessions.get(id);
+  mockAssistantSessions.set(id, {
+    session_id: id,
+    agent,
+    state,
+    tool: typeof opts.tool === 'string' ? opts.tool : state === 'working' ? 'Edit' : null,
+    project: typeof opts.project === 'string' ? opts.project : prev?.project ?? 'pixelhub',
+    model: typeof opts.model === 'string' ? opts.model : prev?.model ?? (agent === 'claude' ? 'Opus' : null),
+    context_pct: typeof opts.context_pct === 'number' ? opts.context_pct : prev?.context_pct ?? 42,
+    cost_usd: typeof opts.cost_usd === 'number' ? opts.cost_usd : prev?.cost_usd ?? (agent === 'claude' ? 0.45 : null),
+    limit_pct: typeof opts.limit_pct === 'number' ? opts.limit_pct : prev?.limit_pct ?? (agent === 'claude' ? 18 : null),
+    label: typeof opts.label === 'string' ? opts.label : null,
+    updated_at_ms: Date.now(),
+    age_secs: 0,
+  });
+}
+
 Object.assign(window as unknown as Record<string, unknown>, {
   __mockCloudDown: (on: boolean) => { cloudDown = on; },
   // `__mockDeviceOff('192.168.1.57', true)`: the device doesn't answer on the LAN.
   __mockDeviceOff: (ip: string, off: boolean) => { if (off) offlineIps.add(ip); else offlineIps.delete(ip); },
+  // `__mockAssistant('claude', 'waiting', { project: 'pixelhub', context_pct: 58 })`
+  __mockAssistant: (agent: string, state: string, opts?: Record<string, unknown>) =>
+    upsertMockAssistant(agent, state, opts ?? {}),
+  __mockAssistantClear: () => { mockAssistantSessions.clear(); },
 });
 
 const answers = (ip: string) =>
@@ -76,7 +129,7 @@ const answers = (ip: string) =>
 const DEVICE_COMMANDS = new Set([
   'get_device_info', 'set_brightness', 'set_switch_screen', 'set_temperature_mode', 'set_mirror_mode',
   'set_24_hours_mode', 'reboot_device', 'set_ambient_light', 'set_timer', 'set_stopwatch',
-  'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'send_live_screen', 'send_pc_metrics',
+  'set_noise_status', 'exit_tool_mode', 'upload_image_data', 'upload_animated_image', 'upload_pixoo_image_data', 'upload_pixoo_animated_image', 'send_live_screen', 'send_pc_metrics',
   'activate_pc_monitor', 'select_lcd_clock', 'select_clock', 'get_active_clock_id',
   'astrotoo_get_capabilities', 'astrotoo_get_clock_info', 'astrotoo_get_screen_snapshot',
   'astrotoo_get_fonts', 'astrotoo_create_watchface',
@@ -331,6 +384,46 @@ Object.assign(window as unknown as Record<string, unknown>, {
 });
 let closeToTray = true;
 let autostart = false;
+const mockLocalApi = {
+  enabled: false,
+  port: 47635,
+  allow_lan: false,
+  token: 'mock0123456789abcdef0123456789ab',
+  default_device_ip: null as string | null,
+};
+
+const mockMcpServer = {
+  enabled: false,
+  port: 47636,
+  token: 'mcp0123456789abcdef0123456789abc',
+};
+
+function mockMcpServerStatus() {
+  return {
+    enabled: mockMcpServer.enabled,
+    running: mockMcpServer.enabled,
+    port: mockMcpServer.port,
+    token: mockMcpServer.token,
+    endpoint_url: `http://127.0.0.1:${mockMcpServer.port}/mcp`,
+    error: null as string | null,
+  };
+}
+
+function mockLocalApiStatus() {
+  const bindHost = mockLocalApi.allow_lan ? '0.0.0.0' : '127.0.0.1';
+  return {
+    enabled: mockLocalApi.enabled,
+    running: mockLocalApi.enabled,
+    port: mockLocalApi.port,
+    allow_lan: mockLocalApi.allow_lan,
+    token: mockLocalApi.token,
+    default_device_ip: mockLocalApi.default_device_ip,
+    bind_address: `${bindHost}:${mockLocalApi.port}`,
+    local_url: `http://127.0.0.1:${mockLocalApi.port}`,
+    lan_url: mockLocalApi.allow_lan ? `http://192.168.1.10:${mockLocalApi.port}` : null,
+    error: null as string | null,
+  };
+}
 
 const jitter = (base: number, spread: number) =>
   Math.max(0, Math.min(100, base + (Math.random() - 0.5) * spread));
@@ -980,18 +1073,31 @@ export function installTauriMock() {
         astrotooClockInfo.clock_name = String(args.clockName || 'New Watchface');
         astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
         astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
-        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        const assets = Array.isArray(args.itemAssets)
+          ? new Set((args.itemAssets as { item_index: number }[]).map((a) => a.item_index))
+          : new Set<number>();
+        astrotooClockInfo.items = (structuredClone(args.items) as typeof astrotooClockInfo.items).map((it, idx) => ({
+          ...it,
+          ...(assets.has(idx) ? { image_addr: 'UserDefine' } : {}),
+        }));
         return createdId;
       }
-      case 'astrotoo_patch_watchface':
+      case 'astrotoo_patch_watchface': {
         await delay(250);
         if (args.clockName) {
           astrotooClockInfo.clock_name = String(args.clockName);
           astrotooClockInfo.name_en = astrotooClockInfo.clock_name;
           astrotooClockInfo.name_cn = astrotooClockInfo.clock_name;
         }
-        astrotooClockInfo.items = structuredClone(args.items as typeof astrotooClockInfo.items);
+        const assets = Array.isArray(args.itemAssets)
+          ? new Set((args.itemAssets as { item_index: number }[]).map((a) => a.item_index))
+          : new Set<number>();
+        astrotooClockInfo.items = (structuredClone(args.items) as typeof astrotooClockInfo.items).map((it, idx) => ({
+          ...it,
+          ...(assets.has(idx) ? { image_addr: 'UserDefine' } : {}),
+        }));
         return null;
+      }
       case 'astrotoo_share_watchface':
         await delay(300);
         return {
@@ -1221,8 +1327,104 @@ export function installTauriMock() {
       case 'set_close_to_tray':
         closeToTray = Boolean(args.enabled);
         return null;
+      case 'get_local_api_status':
+        return mockLocalApiStatus();
+      case 'update_local_api_settings': {
+        const next = (args.settings ?? {}) as {
+          enabled: boolean;
+          port: number;
+          allow_lan: boolean;
+          default_device_ip: string | null;
+        };
+        if (next.port < 1024) throw 'Port must be between 1024 and 65535';
+        mockLocalApi.enabled = Boolean(next.enabled);
+        mockLocalApi.port = Number(next.port);
+        mockLocalApi.allow_lan = Boolean(next.allow_lan);
+        mockLocalApi.default_device_ip = next.default_device_ip || null;
+        return mockLocalApiStatus();
+      }
+      case 'regenerate_local_api_token':
+        mockLocalApi.token = Array.from({ length: 32 }, () =>
+          Math.floor(Math.random() * 16).toString(16),
+        ).join('');
+        return mockLocalApiStatus();
+      case 'sync_local_api_context':
+      case 'respond_local_api_request':
+        return null;
+      case 'upload_pixoo_image_data':
+        setScreen(args.ipAddress as string, 0, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return null;
+      case 'upload_pixoo_animated_image':
+        setScreen(args.ipAddress as string, 0, {
+          kind: 'image', image: args.data as string, texts: [], clock_id: null, values: [],
+        });
+        return { total_frames: 1, sent_frames: 1, truncated: false };
+      case 'store_screen_image_bytes':
+        return '0123456789abcdef.png';
+      case 'get_mcp_server_status':
+        return mockMcpServerStatus();
+      case 'update_mcp_server_settings': {
+        const next = (args.settings ?? {}) as {
+          enabled: boolean;
+          port: number;
+        };
+        if (next.port < 1024) throw 'Port must be between 1024 and 65535';
+        mockMcpServer.enabled = Boolean(next.enabled);
+        mockMcpServer.port = Number(next.port);
+        return mockMcpServerStatus();
+      }
+      case 'regenerate_mcp_server_token':
+        mockMcpServer.token = Array.from({ length: 32 }, () =>
+          Math.floor(Math.random() * 16).toString(16),
+        ).join('');
+        return mockMcpServerStatus();
+      case 'get_assistant_status':
+        return {
+          listening: true,
+          port: 47633,
+          error: null,
+          sessions: [...mockAssistantSessions.values()],
+        };
+      case 'get_assistant_integrations':
+        return mockAssistantIntegrations.map((i) => ({ ...i }));
+      case 'install_assistant_hooks': {
+        const agent = String(args.agent ?? '');
+        const item = mockAssistantIntegrations.find((i) => i.agent === agent);
+        if (!item) throw `Unsupported assistant: ${agent}`;
+        item.installed = true;
+        if (agent === 'claude' && args.includeStatusline) item.statusline_installed = true;
+        return { ...item };
+      }
+      case 'uninstall_assistant_hooks': {
+        const agent = String(args.agent ?? '');
+        const item = mockAssistantIntegrations.find((i) => i.agent === agent);
+        if (!item) throw `Unsupported assistant: ${agent}`;
+        item.installed = false;
+        item.statusline_installed = false;
+        return { ...item };
+      }
+      case 'sync_assistant_slots':
+        return null;
+      case 'simulate_assistant_event': {
+        const p = (args.payload ?? {}) as Record<string, unknown>;
+        upsertMockAssistant(
+          String(p.agent ?? 'claude'),
+          String(p.state ?? 'working'),
+          p,
+        );
+        return null;
+      }
+      case 'clear_assistant_sessions':
+        mockAssistantSessions.clear();
+        return null;
+      case 'encode_agent_gif': {
+        const frames = Array.isArray(args.frames) ? (args.frames as string[]) : [];
+        return frames[0] ?? '';
+      }
       case 'plugin:app|version':
-        return '1.2.0-dev';
+        return '1.3.0-dev';
       case 'plugin:autostart|is_enabled':
         return autostart;
       case 'plugin:autostart|enable':

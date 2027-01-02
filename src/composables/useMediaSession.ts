@@ -7,6 +7,7 @@ import type { ScreenConfigs } from '../types/screen';
 import { buildMediaScreen, SAMPLE_MEDIA_SESSION } from '../utils/mediaScreen';
 import { sendScreen } from '../utils/screenRender';
 import { gameLayout, loadGameSettings, useGames } from './useGames';
+import { isScreenUsedByAssistant } from './useAssistants';
 import {
   loadPcMonitorSettings,
   pausePcMonitor,
@@ -247,8 +248,8 @@ async function restore(ip: string): Promise<void> {
     return;
   }
 
-  // If a game owns the device right now, don't overwrite the game screen with dials.
-  if (isScreenUsedByGame(ip, screenIndex)) {
+  // If a game or assistant owns the device right now, don't overwrite its screen with dials.
+  if (isScreenUsedByGame(ip, screenIndex) || isScreenUsedByAssistant(ip, screenIndex)) {
     localStorage.removeItem(`${MEDIA_RESTORE_PREFIX}${ip}`);
     await resumePcMonitor(ip, PAUSE_REASON);
     return;
@@ -272,7 +273,7 @@ async function restore(ip: string): Promise<void> {
     // Re-send any other screens that have custom content (Times Gate redraws dials).
     for (let i = 0; i < 5; i++) {
       if (i === screenIndex || !hasCustomContent(configs[i])) continue;
-      if (isScreenUsedByGame(ip, i)) continue;
+      if (isScreenUsedByGame(ip, i) || isScreenUsedByAssistant(ip, i)) continue;
       try {
         await sendScreen(ip, { ...configs[i], screenIndex: i });
       } catch (error) {
@@ -327,8 +328,11 @@ async function tick(): Promise<void> {
     const settings = loadMediaSettings(ip);
     const current = activeSessions.get(ip);
 
-    // Yield immediately if an active game occupies this screen.
-    if (isScreenUsedByGame(ip, current?.screenIndex ?? settings.screenIndex)) {
+    // Yield immediately if an active game or assistant occupies this screen.
+    if (
+      isScreenUsedByGame(ip, current?.screenIndex ?? settings.screenIndex) ||
+      isScreenUsedByAssistant(ip, current?.screenIndex ?? settings.screenIndex)
+    ) {
       continue;
     }
 
@@ -414,7 +418,7 @@ export async function reapplyMediaOnReconnect(ip: string): Promise<void> {
   const current = activeSessions.get(ip);
   if (!current) return;
   const settings = loadMediaSettings(ip);
-  if (isScreenUsedByGame(ip, current.screenIndex)) return;
+  if (isScreenUsedByGame(ip, current.screenIndex) || isScreenUsedByAssistant(ip, current.screenIndex)) return;
   const info = session.value?.active ? session.value : current.manual ? SAMPLE_MEDIA_SESSION : null;
   if (!info) return;
   await exclusive(ip, () => sendMediaToDevice(ip, current.screenIndex, info, settings.showText, current.manual));

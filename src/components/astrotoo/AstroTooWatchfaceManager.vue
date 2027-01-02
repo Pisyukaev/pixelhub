@@ -46,7 +46,16 @@ import {
   loadAstroTooWatchfaces,
   normalizeAstroTooItem,
   saveAstroTooWatchfaces,
+  toWireAstroTooItems,
 } from '../../utils/astrotooStorage';
+import {
+  assetCacheKey,
+  formatAssetSize,
+  isAstroTooAssetDisp,
+  loadAstroTooAsset,
+  pickNextImageSlotDisp,
+  type LoadedAstroTooAsset,
+} from '../../utils/astrotooAssets';
 import { renderAstroTooAppPreview, renderAstroTooBackground } from '../../utils/astrotooRender';
 import { pruneStoredImages, storeLocalImage } from '../../utils/screenImages';
 import type { DivoomDevice } from '../../types/device';
@@ -54,6 +63,7 @@ import type {
   AstroTooCapabilities,
   AstroTooClockItem,
   AstroTooFont,
+  AstroTooItemAssetUpload,
   SavedAstroTooWatchface,
 } from '../../types/astrotoo';
 import type { ScreenImage } from '../../types/screen';
@@ -70,7 +80,9 @@ const watchfaces = ref<SavedAstroTooWatchface[]>([]);
 const activeId = ref('');
 const selectedIndex = ref<number | null>(null);
 const imageUrlInput = ref('');
+const itemAssetUrlInput = ref('');
 const addElementOpen = ref(false);
+const assetMetaByKey = ref<Record<string, LoadedAstroTooAsset>>({});
 
 const capabilities = ref<AstroTooCapabilities | null>(null);
 const deviceFonts = ref<AstroTooFont[]>([]);
@@ -103,6 +115,7 @@ const fontOptions = computed(() => {
 
 const presetGroups = computed(() => {
   const groups: Record<AstroTooDispPreset['group'], AstroTooDispPreset[]> = {
+    image: [],
     time: [],
     date: [],
     weather: [],
@@ -177,7 +190,9 @@ async function handleDelete() {
   } catch {
     return;
   }
-  const hadImage = !!active.value.backgroundImage;
+  const hadImage =
+    !!active.value.backgroundImage ||
+    active.value.items.some((item) => !!item.localAsset);
   watchfaces.value = watchfaces.value.filter((w) => w.id !== active.value!.id);
   if (watchfaces.value.length === 0) {
     watchfaces.value = [createDefaultWatchface(t('astrotoo.editor.defaultName'))];
@@ -297,36 +312,146 @@ function handleRemoveBgImage() {
 function addPreset(preset: AstroTooDispPreset) {
   if (!active.value) return;
   const nextIndex = active.value.items.length;
+  const resolvedDisp = preset.autoSlot ? pickNextImageSlotDisp(active.value.items) : preset.disp;
+  const isAsset = isAstroTooAssetDisp(resolvedDisp);
   const item = normalizeAstroTooItem(
     {
       item_id: `DispItem_${nextIndex + 1}`,
-      disp: preset.disp,
-      font: fontOptions.value[0]?.id ?? 6,
+      disp: resolvedDisp,
+      font: isAsset ? 0 : (fontOptions.value[0]?.id ?? 6),
       size: preset.defaultSize,
-      x: Math.round((ASTROTOO_CANVAS_SIZE - preset.defaultW) / 2),
-      y: Math.min(ASTROTOO_CANVAS_SIZE - preset.defaultH, 40 + (nextIndex % 6) * 56),
+      x: preset.fullScreen ? 0 : Math.round((ASTROTOO_CANVAS_SIZE - preset.defaultW) / 2),
+      y: preset.fullScreen ? 0 : Math.min(ASTROTOO_CANVAS_SIZE - preset.defaultH, 40 + (nextIndex % 6) * 56),
       w: preset.defaultW,
       h: preset.defaultH,
       alig: 3,
-      hier: nextIndex,
+      hier: preset.fullScreen ? 0 : nextIndex + 1,
       color_1: '#ffffff',
       color_2: '#000000',
-      info: preset.disp === 49 ? 'Hello' : '',
+      info: resolvedDisp === 49 ? 'Hello' : '',
     },
     nextIndex,
   );
-  active.value.items.push(item);
-  selectedIndex.value = active.value.items.length - 1;
+  if (preset.fullScreen) {
+    active.value.items.unshift(item);
+    selectedIndex.value = 0;
+  } else {
+    active.value.items.push(item);
+    selectedIndex.value = active.value.items.length - 1;
+  }
   addElementOpen.value = false;
   touchActive();
 }
 
 function removeItem(idx: number) {
   if (!active.value) return;
+  const hadAsset = !!active.value.items[idx]?.localAsset;
   active.value.items.splice(idx, 1);
   if (selectedIndex.value === idx) selectedIndex.value = null;
   else if (selectedIndex.value !== null && selectedIndex.value > idx) selectedIndex.value -= 1;
   touchActive();
+  if (hadAsset) void pruneStoredImages();
+}
+
+function itemAssetMeta(item: AstroTooClockItem): LoadedAstroTooAsset | null {
+  if (!item.localAsset) return null;
+  return assetMetaByKey.value[assetCacheKey(item.localAsset)] ?? null;
+}
+
+async function ensureAssetMeta(image: ScreenImage | undefined) {
+  if (!image) return;
+  const key = assetCacheKey(image);
+  if (assetMetaByKey.value[key]) return;
+  try {
+    const loaded = await loadAstroTooAsset(image);
+    assetMetaByKey.value = { ...assetMetaByKey.value, [key]: loaded };
+  } catch {
+    // Ignore preview metadata failure; upload will surface the error if needed.
+  }
+}
+
+async function handlePickItemAsset(item: AstroTooClockItem) {
+  const path = await open({
+    multiple: false,
+    filters: [
+      {
+        name: 'Images & Animations',
+        extensions: ['gif', 'webp', 'png', 'jpg', 'jpeg', 'bmp', 'divm', 'bin'],
+      },
+    ],
+  }).catch(() => null);
+  if (!path || Array.isArray(path)) return;
+  isLoadingImage.value = true;
+  try {
+    const stored = await storeLocalImage(path);
+    item.localAsset = stored;
+    item.image_addr = stored.name || stored.source;
+    await ensureAssetMeta(stored);
+    touchActive();
+    void pruneStoredImages();
+  } catch (err) {
+    ElMessage.error(String(err));
+  } finally {
+    isLoadingImage.value = false;
+  }
+}
+
+async function handleApplyItemAssetUrl(item: AstroTooClockItem) {
+  const url = itemAssetUrlInput.value.trim();
+  if (!url) return;
+  const img: ScreenImage = { type: 'url', source: url };
+  item.localAsset = img;
+  item.image_addr = url.split(/[\\/]/).pop() || url;
+  itemAssetUrlInput.value = '';
+  await ensureAssetMeta(img);
+  touchActive();
+}
+
+function handleRemoveItemAsset(item: AstroTooClockItem) {
+  const hadStored = item.localAsset?.type === 'stored';
+  delete item.localAsset;
+  item.image_addr = '';
+  touchActive();
+  if (hadStored) void pruneStoredImages();
+}
+
+function fillItemFullScreen(item: AstroTooClockItem) {
+  item.x = 0;
+  item.y = 0;
+  item.w = ASTROTOO_CANVAS_SIZE;
+  item.h = ASTROTOO_CANVAS_SIZE;
+  touchActive();
+}
+
+function matchItemAspect(item: AstroTooClockItem) {
+  const meta = itemAssetMeta(item);
+  if (!meta || meta.width <= 0 || meta.height <= 0) return;
+  const ratio = meta.width / meta.height;
+  if (ratio >= 1) {
+    item.h = Math.max(16, Math.min(ASTROTOO_CANVAS_SIZE, Math.round(item.w / ratio)));
+  } else {
+    item.w = Math.max(16, Math.min(ASTROTOO_CANVAS_SIZE, Math.round(item.h * ratio)));
+  }
+  touchActive();
+}
+
+function showAssetSection(item: AstroTooClockItem): boolean {
+  return isAstroTooAssetDisp(item.disp) || !!item.localAsset || !!item.image_addr;
+}
+
+function assetBadgeText(item: AstroTooClockItem): string {
+  const meta = itemAssetMeta(item);
+  const name = item.localAsset
+    ? (item.localAsset.type === 'stored' ? (item.localAsset.name || item.localAsset.source) : item.localAsset.source.split(/[\\/]/).pop())
+    : item.image_addr;
+  if (meta && meta.frameCount > 1) return `${name || meta.format.toUpperCase()} · ${meta.frameCount}f`;
+  return name || '';
+}
+
+function assetNeedsSizeWarning(item: AstroTooClockItem): boolean {
+  const meta = itemAssetMeta(item);
+  if (!meta) return false;
+  return (meta.format === 'webp' || meta.format === 'png') && meta.sizeBytes > 500 * 1024;
 }
 
 function updateItemPosition(idx: number, x: number, y: number) {
@@ -381,14 +506,23 @@ async function handlePushToDevice() {
   isPushing.value = true;
   try {
     const bgDataUrl = await renderAstroTooBackground(active.value.backgroundColor, active.value.backgroundImage);
-    const items = active.value.items.map((item, idx) => normalizeAstroTooItem(item, idx));
+    const wireItems = toWireAstroTooItems(active.value.items);
+    const itemAssets: AstroTooItemAssetUpload[] = [];
+    for (let idx = 0; idx < active.value.items.length; idx++) {
+      const localAsset = active.value.items[idx].localAsset;
+      if (!localAsset) continue;
+      const loaded = await loadAstroTooAsset(localAsset);
+      itemAssets.push({ item_index: idx, data: loaded.dataUrl });
+    }
     if (active.value.clockId <= 0) {
       const createdId = await astrotooCreateWatchface(
         props.deviceIp,
         props.device.device_id,
         active.value.name,
         bgDataUrl,
-        items,
+        wireItems,
+        active.value.backgroundColor,
+        itemAssets,
       );
       active.value.clockId = createdId;
       touchActive();
@@ -400,7 +534,9 @@ async function handlePushToDevice() {
         active.value.clockId,
         active.value.name,
         bgDataUrl,
-        items,
+        wireItems,
+        active.value.backgroundColor,
+        itemAssets,
       );
       ElMessage.success(t('astrotoo.editor.appliedToDevice'));
     }
@@ -473,6 +609,15 @@ watch(
     loadForDevice();
     void loadDeviceMeta();
   },
+);
+watch(
+  () => active.value?.items.map((it) => it.localAsset ? assetCacheKey(it.localAsset) : '').join('|') ?? '',
+  () => {
+    for (const item of active.value?.items ?? []) {
+      if (item.localAsset) void ensureAssetMeta(item.localAsset);
+    }
+  },
+  { immediate: true },
 );
 watch(
   () => route.query.watchface,
@@ -607,6 +752,8 @@ watch(
           <el-button :disabled="!imageUrlInput.trim()" @click="handleApplyBgUrl">{{ t('screenEditor.load') }}</el-button>
         </div>
 
+        <div class="app-muted bg-anim-hint">{{ t('astrotoo.editor.bgStaticHint') }}</div>
+
         <div class="section-divider" />
 
         <div class="texts-header">
@@ -658,84 +805,170 @@ watch(
             :class="{ 'is-active': selectedIndex === idx }">
             <div class="text-row" role="button" tabindex="0"
               @click="selectedIndex = selectedIndex === idx ? null : idx">
-              <span class="swatch" :style="{ background: item.color_1 || '#ffffff' }" />
+              <el-icon v-if="isAstroTooAssetDisp(item.disp) || item.localAsset" class="asset-row-icon"><Picture /></el-icon>
+              <span v-else class="swatch" :style="{ background: item.color_1 || '#ffffff' }" />
               <span class="text-label">{{ itemLabel(item) }}</span>
+              <span v-if="assetBadgeText(item)" class="asset-row-badge app-mono">{{ assetBadgeText(item) }}</span>
               <span class="app-mono text-pos">{{ item.x }}, {{ item.y }}</span>
               <el-button :icon="Delete" text circle size="small" type="danger" @click.stop="removeItem(idx)" />
               <el-icon class="chevron"><ArrowDown /></el-icon>
             </div>
 
             <div v-if="selectedIndex === idx" class="item-body">
-              <div class="field-grid">
-                <label class="field">
-                  <span class="field-label">{{ t('astrotoo.editor.dispType') }}</span>
-                  <el-input-number v-model="item.disp" :min="0" :max="999" size="small" @change="touchActive" />
-                </label>
-                <div class="field">
-                  <span class="field-label">{{ t('astrotoo.editor.font') }}</span>
-                  <el-select
-                    v-model="item.font"
-                    size="small"
-                    filterable
-                    fit-input-width
-                    placement="bottom-start"
-                    @change="touchActive"
-                  >
-                    <el-option v-for="f in fontOptions" :key="f.id" :label="f.label" :value="f.id">
-                      <span :title="f.label">{{ f.label }}</span>
-                    </el-option>
-                  </el-select>
+              <template v-if="isAstroTooAssetDisp(item.disp)">
+                <div class="field-grid">
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.dispType') }}</span>
+                    <el-input-number v-model="item.disp" :min="0" :max="999" size="small" @change="touchActive" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.layer') }}</span>
+                    <el-input-number v-model="item.hier" :min="-100" :max="100" size="small" @change="touchActive" />
+                  </label>
                 </div>
-              </div>
 
-              <label v-if="item.disp === 49" class="field">
-                <span class="field-label">{{ t('astrotoo.editor.customText') }}</span>
-                <el-input v-model="item.info" size="small" @input="touchActive" />
-              </label>
-
-              <div class="field-grid">
-                <label class="field">
-                  <span class="field-label">{{ t('astrotoo.editor.size') }}</span>
-                  <el-input-number v-model="item.size" :min="12" :max="240" size="small" @change="touchActive" />
-                </label>
-                <label class="field">
-                  <span class="field-label">{{ t('astrotoo.editor.alignment') }}</span>
-                  <el-segmented
-                    v-model="item.alig"
-                    size="small"
-                    :options="ASTROTOO_ALIGN_OPTIONS.map((o) => ({ label: t(`textElement.${o.labelKey}`), value: o.value }))"
-                    @change="touchActive"
-                  />
-                </label>
-              </div>
-
-              <div class="field-grid">
-                <div class="field">
-                  <div class="field-label-row">
-                    <span class="field-label">{{ t('astrotoo.editor.opacity') }}</span>
-                    <span class="field-value app-mono">{{ item.transp }}%</span>
+                <div v-if="showAssetSection(item)" class="asset-panel">
+                  <div v-if="item.localAsset" class="current-image">
+                    <el-icon class="current-icon"><Picture /></el-icon>
+                    <div class="current-text">
+                      <div class="current-source">
+                        {{ item.localAsset.type === 'stored' ? (item.localAsset.name || item.localAsset.source) : item.localAsset.source }}
+                      </div>
+                      <div v-if="itemAssetMeta(item)" class="app-muted asset-meta-line app-mono">
+                        {{ itemAssetMeta(item)!.format.toUpperCase() }}
+                        · {{ itemAssetMeta(item)!.width }}×{{ itemAssetMeta(item)!.height }}
+                        <template v-if="itemAssetMeta(item)!.frameCount > 1">
+                          · {{ t('astrotoo.editor.assetFrames', { count: itemAssetMeta(item)!.frameCount }) }}
+                        </template>
+                        · {{ formatAssetSize(itemAssetMeta(item)!.sizeBytes) }}
+                      </div>
+                    </div>
+                    <el-button :icon="Delete" text circle type="danger" @click="handleRemoveItemAsset(item)" />
                   </div>
-                  <div class="slider-wrap">
-                    <el-slider v-model="item.transp" :min="0" :max="100" @change="touchActive" />
+
+                  <div v-if="assetNeedsSizeWarning(item)" class="asset-warn">
+                    {{ t('astrotoo.editor.assetSizeWarning') }}
+                  </div>
+
+                  <button class="dropzone asset-dropzone" :disabled="isLoadingImage" @click="handlePickItemAsset(item)">
+                    <el-icon class="dropzone-icon"><FolderOpened /></el-icon>
+                    <span class="dropzone-title">{{ t('astrotoo.editor.assetChoose') }}</span>
+                    <span class="app-muted dropzone-hint">{{ t('astrotoo.editor.assetFormats') }}</span>
+                  </button>
+
+                  <div class="url-row">
+                    <el-input
+                      v-model="itemAssetUrlInput"
+                      :prefix-icon="Link"
+                      :placeholder="t('screenEditor.imageUrl')"
+                      size="small"
+                      clearable
+                      @keyup.enter="handleApplyItemAssetUrl(item)"
+                    />
+                    <el-button size="small" :disabled="!itemAssetUrlInput.trim()" @click="handleApplyItemAssetUrl(item)">
+                      {{ t('screenEditor.load') }}
+                    </el-button>
+                  </div>
+
+                  <div class="asset-quick-row">
+                    <el-button size="small" @click="fillItemFullScreen(item)">
+                      {{ t('astrotoo.editor.fillCanvas') }}
+                    </el-button>
+                    <el-button size="small" :disabled="!itemAssetMeta(item)" @click="matchItemAspect(item)">
+                      {{ t('astrotoo.editor.matchAspect') }}
+                    </el-button>
                   </div>
                 </div>
-                <div class="color-pair">
+
+                <div class="field-grid">
                   <div class="field">
-                    <span class="field-label">{{ t('astrotoo.editor.color1') }}</span>
-                    <div class="color-chip">
-                      <el-color-picker v-model="item.color_1" size="small" @change="touchActive" />
-                      <span class="color-hex app-mono">{{ (item.color_1 || '#ffffff').toUpperCase() }}</span>
+                    <div class="field-label-row">
+                      <span class="field-label">{{ t('astrotoo.editor.opacity') }}</span>
+                      <span class="field-value app-mono">{{ item.transp }}%</span>
+                    </div>
+                    <div class="slider-wrap">
+                      <el-slider v-model="item.transp" :min="0" :max="100" @change="touchActive" />
                     </div>
                   </div>
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.angle') }}</span>
+                    <el-input-number v-model="item.angle" :min="-360" :max="360" size="small" @change="touchActive" />
+                  </label>
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="field-grid">
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.dispType') }}</span>
+                    <el-input-number v-model="item.disp" :min="0" :max="999" size="small" @change="touchActive" />
+                  </label>
                   <div class="field">
-                    <span class="field-label">{{ t('astrotoo.editor.color2') }}</span>
-                    <div class="color-chip">
-                      <el-color-picker v-model="item.color_2" size="small" @change="touchActive" />
-                      <span class="color-hex app-mono">{{ (item.color_2 || '#000000').toUpperCase() }}</span>
+                    <span class="field-label">{{ t('astrotoo.editor.font') }}</span>
+                    <el-select
+                      v-model="item.font"
+                      size="small"
+                      filterable
+                      fit-input-width
+                      placement="bottom-start"
+                      @change="touchActive"
+                    >
+                      <el-option v-for="f in fontOptions" :key="f.id" :label="f.label" :value="f.id">
+                        <span :title="f.label">{{ f.label }}</span>
+                      </el-option>
+                    </el-select>
+                  </div>
+                </div>
+
+                <label v-if="item.disp === 49" class="field">
+                  <span class="field-label">{{ t('astrotoo.editor.customText') }}</span>
+                  <el-input v-model="item.info" size="small" @input="touchActive" />
+                </label>
+
+                <div class="field-grid">
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.size') }}</span>
+                    <el-input-number v-model="item.size" :min="12" :max="240" size="small" @change="touchActive" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label">{{ t('astrotoo.editor.alignment') }}</span>
+                    <el-segmented
+                      v-model="item.alig"
+                      size="small"
+                      :options="ASTROTOO_ALIGN_OPTIONS.map((o) => ({ label: t(`textElement.${o.labelKey}`), value: o.value }))"
+                      @change="touchActive"
+                    />
+                  </label>
+                </div>
+
+                <div class="field-grid">
+                  <div class="field">
+                    <div class="field-label-row">
+                      <span class="field-label">{{ t('astrotoo.editor.opacity') }}</span>
+                      <span class="field-value app-mono">{{ item.transp }}%</span>
+                    </div>
+                    <div class="slider-wrap">
+                      <el-slider v-model="item.transp" :min="0" :max="100" @change="touchActive" />
+                    </div>
+                  </div>
+                  <div class="color-pair">
+                    <div class="field">
+                      <span class="field-label">{{ t('astrotoo.editor.color1') }}</span>
+                      <div class="color-chip">
+                        <el-color-picker v-model="item.color_1" size="small" @change="touchActive" />
+                        <span class="color-hex app-mono">{{ (item.color_1 || '#ffffff').toUpperCase() }}</span>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <span class="field-label">{{ t('astrotoo.editor.color2') }}</span>
+                      <div class="color-chip">
+                        <el-color-picker v-model="item.color_2" size="small" @change="touchActive" />
+                        <span class="color-hex app-mono">{{ (item.color_2 || '#000000').toUpperCase() }}</span>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              </template>
 
               <div class="rect-grid">
                 <label class="field">
@@ -995,6 +1228,62 @@ watch(
 .url-row {
   display: flex;
   gap: 8px;
+}
+
+.bg-anim-hint {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.asset-row-icon {
+  font-size: 15px;
+  color: var(--el-color-primary);
+  flex-shrink: 0;
+}
+
+.asset-row-badge {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.asset-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.asset-meta-line {
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.asset-warn {
+  font-size: 12px;
+  color: var(--el-color-warning);
+  padding: 6px 10px;
+  border-radius: var(--app-radius-sm);
+  background: var(--el-color-warning-light-9);
+}
+
+.asset-dropzone {
+  padding: 12px 14px;
+}
+
+.asset-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.asset-quick-row .el-button + .el-button {
+  margin-left: 0;
 }
 
 .texts-header {

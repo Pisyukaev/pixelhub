@@ -41,6 +41,7 @@ const appItems = computed(() => {
   if ('known_devices' in storage || 'device_ips' in storage) items.push(t('appSettings.backup.appItems.devices'));
   if ('divoom-monitor-theme' in storage) items.push(t('appSettings.backup.appItems.theme'));
   if ('app_locale' in storage) items.push(t('appSettings.backup.appItems.language'));
+  if ('assistant_mascots' in storage) items.push(t('appSettings.backup.appItems.assistants'));
   if (close_to_tray !== null) items.push(t('appSettings.backup.appItems.closeToTray'));
   return items;
 });
