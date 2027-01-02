@@ -7,6 +7,7 @@ import type { DeviceStatus } from '../types/device';
 import { sendSavedScreens } from './useDeviceMoves';
 import { isAstroToo, useDevices } from './useDevices';
 import { reapplyMediaOnReconnect } from './useMediaSession';
+import { reapplyAssistantsOnReconnect } from './useAssistants';
 import { reactivatePcMonitor } from './usePcMonitorSend';
 
 /**
@@ -54,6 +55,7 @@ async function restoreAfterReconnect(ip: string): Promise<void> {
   await reactivatePcMonitor(ip);
   await sendSavedScreens(ip);
   await reapplyMediaOnReconnect(ip);
+  await reapplyAssistantsOnReconnect(ip);
 }
 
 async function checkAll(force = false): Promise<void> {

@@ -1,4 +1,6 @@
 mod app_settings;
+mod assistant;
+mod assistant_hooks;
 mod astrotoo_commands;
 mod astrotoo_protocol;
 mod backup;
@@ -59,6 +61,7 @@ pub fn run() {
             mcp_server::init();
             system_metrics::setup_sidecar_service();
             gsi::start_all_gsi_servers();
+            assistant::start_server();
             tauri::async_runtime::spawn(power_schedule::run());
             power_schedule::watch_pc_state();
 
@@ -157,6 +160,14 @@ pub fn run() {
             gsi::get_games_status,
             gsi::get_game_setup,
             gsi::install_game_gsi_config,
+            assistant::get_assistant_status,
+            assistant::sync_assistant_slots,
+            assistant::simulate_assistant_event,
+            assistant::clear_assistant_sessions,
+            assistant::encode_agent_gif,
+            assistant::get_assistant_integrations,
+            assistant::install_assistant_hooks,
+            assistant::uninstall_assistant_hooks,
             dota2_hero::get_cached_hero_gif,
             dota2_hero::fetch_dota2_hero_video,
             dota2_hero::encode_dota2_hero_gif,

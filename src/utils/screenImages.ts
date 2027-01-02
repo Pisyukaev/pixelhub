@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import type { ScreenConfig, ScreenConfigs, ScreenImage } from '../types/screen';
+import { collectAssistantStoredImages } from './assistantMascots';
 
 /**
  * Pictures chosen from disk are copied into the app data folder
@@ -165,6 +166,9 @@ export async function pruneStoredImages(): Promise<void> {
     } catch {
       return;
     }
+  }
+  for (const name of collectAssistantStoredImages()) {
+    keep.add(name);
   }
   try {
     await invoke('prune_stored_images', { keep: [...keep] });

@@ -9,6 +9,7 @@ import { sendConfigsToAllDevices } from './composables/useAutoSendConfig';
 import { startPcMonitorForAllDevices } from './composables/usePcMonitorSend';
 import { startGamesWatcher } from './composables/useGames';
 import { startMediaWatcher } from './composables/useMediaSession';
+import { startAssistantsWatcher } from './composables/useAssistants';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
 import { initProfileListeners, syncAllProfileHotkeys, syncTrayProfiles } from './composables/useScreenProfiles';
 import { initLocalApiBridge } from './composables/useLocalApi';
@@ -31,6 +32,7 @@ onMounted(async () => {
   sendConfigsToAllDevices();
   startGamesWatcher();
   startMediaWatcher();
+  startAssistantsWatcher();
   startDeviceStatusWatch();
   void initProfileListeners();
   void initLocalApiBridge();

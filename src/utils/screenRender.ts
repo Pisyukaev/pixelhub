@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { readFile } from '@tauri-apps/plugin-fs';
 
 import {
+  ASSISTANT_VALUES,
   CS2_VALUES,
   DEFAULT_DEVICE_FONT,
   DEFAULT_TEXT_ALIGNMENT,
@@ -35,7 +36,10 @@ export const MAX_GIF_FRAMES = 60;
 
 const PLACEHOLDER = /\{([a-z0-9_]+)\}/g;
 const SAMPLES = new Map(
-  [...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES, ...MEDIA_VALUES].map((v) => [v.key, v.sample]),
+  [...LIVE_VALUES, ...DOTA2_VALUES, ...CS2_VALUES, ...MEDIA_VALUES, ...ASSISTANT_VALUES].map((v) => [
+    v.key,
+    v.sample,
+  ]),
 );
 
 /** True if the text has at least one known placeholder such as `{cpu}`. */

@@ -8,6 +8,11 @@ import { pushPowerSchedule } from '../utils/powerSchedule';
 import { sendConfigsToDevice } from '../utils/screenRender';
 import { forgetGameDevice, hasPendingGameRestore } from './useGames';
 import { forgetMediaDevice, hasPendingMediaRestore, isMediaShowingOnScreen } from './useMediaSession';
+import {
+  forgetAssistantDevice,
+  hasPendingAssistantRestore,
+  isScreenUsedByAssistant,
+} from './useAssistants';
 import { movePcMonitor } from './usePcMonitorSend';
 import { syncAllProfileHotkeys, syncTrayProfiles } from './useScreenProfiles';
 
@@ -50,9 +55,11 @@ export async function sendSavedScreens(ip: string): Promise<void> {
     if (!stored) return;
     const configs = JSON.parse(stored) as ScreenConfigs;
     const mediaSlot = hasPendingMediaRestore(ip);
+    const assistantPending = new Set(hasPendingAssistantRestore(ip));
     const filtered: ScreenConfigs = {};
     for (let i = 0; i < 5; i++) {
       if (isMediaShowingOnScreen(ip, i) || mediaSlot === i) continue;
+      if (isScreenUsedByAssistant(ip, i) || assistantPending.has(i)) continue;
       if (configs[i]) filtered[i] = configs[i];
     }
     if (Object.keys(filtered).length === 0) return;
@@ -73,6 +80,7 @@ async function applyMove({ from, to }: IpMove, resendScreens: boolean): Promise<
   await pushPowerSchedule(to);
   forgetGameDevice(from);
   forgetMediaDevice(from);
+  forgetAssistantDevice(from);
   movePcMonitor(from, to);
   if (resendScreens) await sendSavedScreens(to);
 }
