@@ -331,6 +331,29 @@ Object.assign(window as unknown as Record<string, unknown>, {
 });
 let closeToTray = true;
 let autostart = false;
+const mockLocalApi = {
+  enabled: false,
+  port: 47635,
+  allow_lan: false,
+  token: 'mock0123456789abcdef0123456789ab',
+  default_device_ip: null as string | null,
+};
+
+function mockLocalApiStatus() {
+  const bindHost = mockLocalApi.allow_lan ? '0.0.0.0' : '127.0.0.1';
+  return {
+    enabled: mockLocalApi.enabled,
+    running: mockLocalApi.enabled,
+    port: mockLocalApi.port,
+    allow_lan: mockLocalApi.allow_lan,
+    token: mockLocalApi.token,
+    default_device_ip: mockLocalApi.default_device_ip,
+    bind_address: `${bindHost}:${mockLocalApi.port}`,
+    local_url: `http://127.0.0.1:${mockLocalApi.port}`,
+    lan_url: mockLocalApi.allow_lan ? `http://192.168.1.10:${mockLocalApi.port}` : null,
+    error: null as string | null,
+  };
+}
 
 const jitter = (base: number, spread: number) =>
   Math.max(0, Math.min(100, base + (Math.random() - 0.5) * spread));
@@ -1220,6 +1243,30 @@ export function installTauriMock() {
         return closeToTray;
       case 'set_close_to_tray':
         closeToTray = Boolean(args.enabled);
+        return null;
+      case 'get_local_api_status':
+        return mockLocalApiStatus();
+      case 'update_local_api_settings': {
+        const next = (args.settings ?? {}) as {
+          enabled: boolean;
+          port: number;
+          allow_lan: boolean;
+          default_device_ip: string | null;
+        };
+        if (next.port < 1024) throw 'Port must be between 1024 and 65535';
+        mockLocalApi.enabled = Boolean(next.enabled);
+        mockLocalApi.port = Number(next.port);
+        mockLocalApi.allow_lan = Boolean(next.allow_lan);
+        mockLocalApi.default_device_ip = next.default_device_ip || null;
+        return mockLocalApiStatus();
+      }
+      case 'regenerate_local_api_token':
+        mockLocalApi.token = Array.from({ length: 32 }, () =>
+          Math.floor(Math.random() * 16).toString(16),
+        ).join('');
+        return mockLocalApiStatus();
+      case 'sync_local_api_context':
+      case 'respond_local_api_request':
         return null;
       case 'plugin:app|version':
         return '1.2.0-dev';

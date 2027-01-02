@@ -7,6 +7,7 @@ import { selectLcdClock } from '../api/games';
 import { getLcdInfo } from '../api/system';
 import { invokeCommand } from '../api/times-gate';
 import { PC_MONITOR_CLOCK_ID, TEXT_IDS } from '../constants';
+import type { ApiProfileInfo } from '../types/localApi';
 import type {
   DeviceProfileStore,
   HotkeyRegistrationError,
@@ -399,6 +400,23 @@ function allProfileIps(): string[] {
     }
   }
   return ips.sort();
+}
+
+/** Returns a flat summary of all saved profiles across all devices (for Local HTTP API). */
+export function getAllProfileSummaries(): ApiProfileInfo[] {
+  const entries: ApiProfileInfo[] = [];
+  for (const ip of allProfileIps()) {
+    const store = loadDeviceProfiles(ip);
+    for (const profile of store.profiles) {
+      entries.push({
+        device_ip: ip,
+        profile_id: profile.id,
+        profile_name: profile.name,
+        active: store.activeId === profile.id,
+      });
+    }
+  }
+  return entries;
 }
 
 /** Pushes all devices' profiles to the native tray menu. */

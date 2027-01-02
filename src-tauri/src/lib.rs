@@ -15,6 +15,7 @@ mod gsi;
 mod image_store;
 mod draw_commands;
 mod live_screen;
+mod local_api;
 mod media_session;
 mod models;
 mod pc_monitor;
@@ -53,6 +54,7 @@ pub fn run() {
                 app_settings::init(data_dir);
             }
 
+            local_api::init(app.handle().clone());
             system_metrics::setup_sidecar_service();
             gsi::start_all_gsi_servers();
             tauri::async_runtime::spawn(power_schedule::run());
@@ -126,6 +128,11 @@ pub fn run() {
             backup::restore_backup_images,
             live_screen::send_live_screen,
             live_screen::get_live_screen_idle,
+            local_api::get_local_api_status,
+            local_api::update_local_api_settings,
+            local_api::regenerate_local_api_token,
+            local_api::sync_local_api_context,
+            local_api::respond_local_api_request,
             media_session::get_media_session,
             screen_state::get_device_screens,
             screen_state::clear_device_screens,

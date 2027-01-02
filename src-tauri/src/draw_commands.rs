@@ -18,6 +18,54 @@ use crate::models::LcdInfoResponse;
 /// Times Gate LCD side, in pixels.
 const LCD_SIZE: u32 = 128;
 const IMAGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(1);
+const API_IMAGE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_API_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageFit {
+    Cover,
+    Contain,
+    Stretch,
+}
+
+/// Scales `img` onto an opaque black `size × size` RGBA canvas using `fit`.
+/// Transparent pixels flatten cleanly onto black.
+pub(crate) fn fit_image_to_canvas(img: &DynamicImage, size: u32, fit: ImageFit) -> image::RgbaImage {
+    let mut canvas = image::RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
+    let src = img.to_rgba8();
+    let (w, h) = src.dimensions();
+    if w == 0 || h == 0 || size == 0 {
+        return canvas;
+    }
+
+    match fit {
+        ImageFit::Stretch => {
+            let resized = image::imageops::resize(&src, size, size, image::imageops::FilterType::Lanczos3);
+            image::imageops::overlay(&mut canvas, &resized, 0, 0);
+        }
+        ImageFit::Cover => {
+            let scale = (size as f64 / w as f64).max(size as f64 / h as f64);
+            let new_w = ((w as f64 * scale).round() as u32).max(size);
+            let new_h = ((h as f64 * scale).round() as u32).max(size);
+            let resized = image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Lanczos3);
+            let crop_x = (new_w - size) / 2;
+            let crop_y = (new_h - size) / 2;
+            let cropped = image::imageops::crop_imm(&resized, crop_x, crop_y, size, size).to_image();
+            image::imageops::overlay(&mut canvas, &cropped, 0, 0);
+        }
+        ImageFit::Contain => {
+            let scale = (size as f64 / w as f64).min(size as f64 / h as f64);
+            let new_w = ((w as f64 * scale).round() as u32).clamp(1, size);
+            let new_h = ((h as f64 * scale).round() as u32).clamp(1, size);
+            let resized = image::imageops::resize(&src, new_w, new_h, image::imageops::FilterType::Lanczos3);
+            let offset_x = ((size - new_w) / 2) as i64;
+            let offset_y = ((size - new_h) / 2) as i64;
+            image::imageops::overlay(&mut canvas, &resized, offset_x, offset_y);
+        }
+    }
+
+    canvas
+}
 
 // The docs require PicID to grow with every animation sent, and the device
 // skips a picture whose PicID repeats the last one it showed (seen on a Times
@@ -100,6 +148,49 @@ async fn download_image(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Failed to read image bytes: {}", e))?;
 
     Ok(bytes.to_vec())
+}
+
+/// Downloads an image for the local HTTP API, validating scheme, timeout, and size cap.
+pub(crate) async fn download_image_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Image URL must start with http:// or https://".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(API_IMAGE_DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+    let mut response = client
+        .get(trimmed)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download image: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Failed to download image: {}", response.status()));
+    }
+
+    if let Some(len) = response.content_length() {
+        if len as usize > MAX_API_IMAGE_BYTES {
+            return Err("Image exceeds maximum size (10 MiB)".to_string());
+        }
+    }
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read image bytes: {}", e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_API_IMAGE_BYTES {
+            return Err("Image exceeds maximum size (10 MiB)".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    Ok(buf)
 }
 
 /// Strips an optional `data:<mime>;base64,` prefix and decodes.
@@ -211,25 +302,14 @@ pub struct AnimatedUploadResult {
     pub truncated: bool,
 }
 
-/// Decodes an animated GIF (`data`), draws an optional transparent 128 × 128
-/// PNG text `overlay` over every frame, caps the frame count to
-/// `gif_frames::MAX_GIF_FRAMES`, and sends all frames sequentially with
-/// `Draw/SendHttpGif` under one `PicID`.
-#[tauri::command]
-pub async fn upload_animated_image(
-    ip_address: String,
+async fn upload_decoded_animation(
+    ip_address: &str,
     screen_index: u32,
-    data: String,
-    overlay: Option<String>,
+    seq: u64,
+    anim: gif_frames::DecodedAnimation,
 ) -> Result<AnimatedUploadResult, String> {
-    let seq = bump_upload_seq(&ip_address, screen_index);
-    crate::live_screen::forget(&ip_address, screen_index);
-
     let (jpegs_b64, preview_gif, speed_ms, total_frames, truncated) =
         tokio::task::spawn_blocking(move || -> Result<_, String> {
-            let bytes = gif_frames::decode_base64_bytes(&data)?;
-            let text_overlay = gif_frames::decode_overlay(overlay.as_deref(), LCD_SIZE)?;
-            let anim = gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), LCD_SIZE)?;
             let speed_ms = anim.average_delay_ms();
             let mut jpegs_b64 = Vec::with_capacity(anim.frames.len());
             for frame in &anim.frames {
@@ -251,7 +331,7 @@ pub async fn upload_animated_image(
     let pic_id = get_next_pic_id();
 
     for (offset, jpeg_b64) in jpegs_b64.iter().enumerate() {
-        if !is_current_upload(&ip_address, screen_index, seq) {
+        if !is_current_upload(ip_address, screen_index, seq) {
             return Ok(AnimatedUploadResult {
                 total_frames,
                 sent_frames: offset,
@@ -267,17 +347,17 @@ pub async fn upload_animated_image(
             speed_ms,
             jpeg_b64,
         );
-        send_command_with_timeout(&ip_address, &payload, IMAGE_UPLOAD_TIMEOUT)
+        send_command_with_timeout(ip_address, &payload, IMAGE_UPLOAD_TIMEOUT)
             .await
             .map_err(|e| format!("Failed to send frame {}/{}: {}", offset + 1, pic_num, e))?;
     }
 
-    if is_current_upload(&ip_address, screen_index, seq) {
+    if is_current_upload(ip_address, screen_index, seq) {
         if let Some(gif) = preview_gif {
-            crate::screen_state::set_gif(&ip_address, screen_index, gif);
+            crate::screen_state::set_gif(ip_address, screen_index, gif);
         } else if let Some(first_b64) = jpegs_b64.first() {
             if let Ok(jpeg) = general_purpose::STANDARD.decode(first_b64) {
-                crate::screen_state::set_image(&ip_address, screen_index, jpeg);
+                crate::screen_state::set_image(ip_address, screen_index, jpeg);
             }
         }
     }
@@ -287,6 +367,69 @@ pub async fn upload_animated_image(
         sent_frames,
         truncated,
     })
+}
+
+/// Sends raw image bytes (static PNG/JPEG/WebP/BMP/GIF or animated GIF) to a
+/// screen. Returns `Some(AnimatedUploadResult)` when multiple GIF frames were sent.
+pub(crate) async fn send_image_bytes(
+    ip_address: &str,
+    screen_index: u32,
+    bytes: Vec<u8>,
+    fit: ImageFit,
+) -> Result<Option<AnimatedUploadResult>, String> {
+    if gif_frames::is_gif(&bytes) {
+        let anim = tokio::task::spawn_blocking(move || {
+            gif_frames::decode_gif_frames(&bytes, None, LCD_SIZE)
+        })
+        .await
+        .map_err(|e| format!("Failed to process animated GIF: {}", e))??;
+
+        if anim.frames.len() > 1 {
+            let seq = bump_upload_seq(ip_address, screen_index);
+            crate::live_screen::forget(ip_address, screen_index);
+            let res = upload_decoded_animation(ip_address, screen_index, seq, anim).await?;
+            return Ok(Some(res));
+        }
+        let rgba = anim.frames.into_iter().next().unwrap().rgba;
+        send_image(ip_address, screen_index, DynamicImage::ImageRgba8(rgba)).await?;
+        return Ok(None);
+    }
+
+    let canvas = tokio::task::spawn_blocking(move || -> Result<image::RgbaImage, String> {
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| format!("Failed to decode image: {}", e))?;
+        Ok(fit_image_to_canvas(&img, LCD_SIZE, fit))
+    })
+    .await
+    .map_err(|e| format!("Failed to process image: {}", e))??;
+
+    send_image(ip_address, screen_index, DynamicImage::ImageRgba8(canvas)).await?;
+    Ok(None)
+}
+
+/// Decodes an animated GIF (`data`), draws an optional transparent 128 × 128
+/// PNG text `overlay` over every frame, caps the frame count to
+/// `gif_frames::MAX_GIF_FRAMES`, and sends all frames sequentially with
+/// `Draw/SendHttpGif` under one `PicID`.
+#[tauri::command]
+pub async fn upload_animated_image(
+    ip_address: String,
+    screen_index: u32,
+    data: String,
+    overlay: Option<String>,
+) -> Result<AnimatedUploadResult, String> {
+    let seq = bump_upload_seq(&ip_address, screen_index);
+    crate::live_screen::forget(&ip_address, screen_index);
+
+    let anim = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let bytes = gif_frames::decode_base64_bytes(&data)?;
+        let text_overlay = gif_frames::decode_overlay(overlay.as_deref(), LCD_SIZE)?;
+        gif_frames::decode_gif_frames(&bytes, text_overlay.as_ref(), LCD_SIZE)
+    })
+    .await
+    .map_err(|e| format!("Failed to process animated GIF: {}", e))??;
+
+    upload_decoded_animation(&ip_address, screen_index, seq, anim).await
 }
 
 /// Downloads an image for the frontend canvas as a `data:` URL. Drawing a
@@ -803,6 +946,73 @@ mod tests {
         assert_eq!(bodies.len(), gif_frames::MAX_GIF_FRAMES);
         assert_eq!(bodies[0]["PicNum"], gif_frames::MAX_GIF_FRAMES);
         assert_eq!(bodies.last().unwrap()["PicOffset"], gif_frames::MAX_GIF_FRAMES - 1);
+    }
+
+    #[test]
+    fn fit_image_to_canvas_handles_cover_contain_stretch_and_alpha() {
+        // Wide 200×100 image: red left half, blue right half, transparent top strip.
+        let mut src = image::RgbaImage::from_pixel(200, 100, image::Rgba([0, 0, 255, 255]));
+        for y in 0..100 {
+            for x in 0..100 {
+                src.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        for y in 0..10 {
+            for x in 0..200 {
+                src.put_pixel(x, y, image::Rgba([0, 255, 0, 0]));
+            }
+        }
+        let img = DynamicImage::ImageRgba8(src);
+
+        let cover = fit_image_to_canvas(&img, 128, ImageFit::Cover);
+        assert_eq!(cover.dimensions(), (128, 128));
+        // Transparent top row flattens onto black.
+        assert_eq!(*cover.get_pixel(64, 2), image::Rgba([0, 0, 0, 255]));
+        // Left side of cropped center is red, right side is blue.
+        assert_eq!(*cover.get_pixel(10, 64), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*cover.get_pixel(118, 64), image::Rgba([0, 0, 255, 255]));
+
+        let contain = fit_image_to_canvas(&img, 128, ImageFit::Contain);
+        assert_eq!(contain.dimensions(), (128, 128));
+        // Letterbox bars at top and bottom are opaque black.
+        assert_eq!(*contain.get_pixel(64, 5), image::Rgba([0, 0, 0, 255]));
+        assert_eq!(*contain.get_pixel(64, 122), image::Rgba([0, 0, 0, 255]));
+        // Middle row holds the scaled image.
+        assert_eq!(*contain.get_pixel(20, 64), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*contain.get_pixel(108, 64), image::Rgba([0, 0, 255, 255]));
+
+        let stretch = fit_image_to_canvas(&img, 128, ImageFit::Stretch);
+        assert_eq!(stretch.dimensions(), (128, 128));
+        assert_eq!(*stretch.get_pixel(64, 2), image::Rgba([0, 0, 0, 255]));
+        assert_eq!(*stretch.get_pixel(10, 120), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*stretch.get_pixel(118, 120), image::Rgba([0, 0, 255, 255]));
+    }
+
+    #[tokio::test]
+    async fn send_image_bytes_handles_static_png_and_animated_gif() {
+        let server = ok_device().await;
+        let png = png_bytes(160, 80, [10, 200, 30]);
+        let static_res = send_image_bytes(&host(&server), 1, png, ImageFit::Contain)
+            .await
+            .unwrap();
+        assert_eq!(static_res, None);
+
+        let gif = make_test_gif(&[[255, 0, 0, 255], [0, 0, 255, 255]], 100);
+        let anim_res = send_image_bytes(&host(&server), 2, gif, ImageFit::Cover)
+            .await
+            .unwrap();
+        assert_eq!(
+            anim_res,
+            Some(AnimatedUploadResult { total_frames: 2, sent_frames: 2, truncated: false })
+        );
+
+        let bodies = sent_bodies(&server).await;
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[0]["LcdArray"], json!([0, 1, 0, 0, 0]));
+        assert_eq!(bodies[0]["PicNum"], 1);
+        assert_eq!(bodies[1]["LcdArray"], json!([0, 0, 1, 0, 0]));
+        assert_eq!(bodies[1]["PicNum"], 2);
+        assert_eq!(bodies[2]["PicNum"], 2);
     }
 
     /// Manual check on a real Times Gate: sends a 6-frame animated GIF with a

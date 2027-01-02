@@ -11,6 +11,7 @@ import { startGamesWatcher } from './composables/useGames';
 import { startMediaWatcher } from './composables/useMediaSession';
 import { startDeviceStatusWatch } from './composables/useDeviceStatus';
 import { initProfileListeners, syncAllProfileHotkeys, syncTrayProfiles } from './composables/useScreenProfiles';
+import { initLocalApiBridge } from './composables/useLocalApi';
 import { syncLocalTokens } from './utils/localToken';
 import { syncPowerSchedules } from './utils/powerSchedule';
 import { prepareScreenImages } from './utils/screenImages';
@@ -32,6 +33,7 @@ onMounted(async () => {
   startMediaWatcher();
   startDeviceStatusWatch();
   void initProfileListeners();
+  void initLocalApiBridge();
   void syncTrayProfiles();
   void syncAllProfileHotkeys();
 });
