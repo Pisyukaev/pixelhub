@@ -1424,7 +1424,7 @@ export function installTauriMock() {
         return frames[0] ?? '';
       }
       case 'plugin:app|version':
-        return '1.2.0-dev';
+        return '1.3.0-dev';
       case 'plugin:autostart|is_enabled':
         return autostart;
       case 'plugin:autostart|enable':
